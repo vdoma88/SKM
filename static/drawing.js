@@ -1225,6 +1225,9 @@
     return {
       batchQty: Math.max(1, parseInt(document.getElementById("drwBatchQty")?.value, 10) || 50),
       stability: document.getElementById("drwStabilitySel")?.value || "STABLE",
+      machineClass: document.getElementById("drwMachineSel")?.value || "STANDARD_CNC",
+      coolantMode: document.getElementById("drwCoolantSel")?.value || "FLOOD",
+      hasScaleCrust: (document.getElementById("drwScaleSel")?.value || "CLEAN") === "SCALE",
       includeHolders: document.getElementById("drwIncludeHoldersChk")?.checked !== false,
       preferBrand: document.getElementById("drwBrandSel")?.value || "HARDTOOL",
       notesText: document.getElementById("drwNotesInput")?.value || "",
@@ -1340,6 +1343,9 @@
             notes_text: ctrl.notesText,
             batch_qty: ctrl.batchQty,
             stability: ctrl.stability,
+            coolant_mode: ctrl.coolantMode,
+            has_scale_crust: ctrl.hasScaleCrust,
+            machine_class: ctrl.machineClass,
             include_holders: ctrl.includeHolders,
             prefer_brand: ctrl.preferBrand,
             gemini_api_key: ctrl.geminiKey || null,
@@ -1566,6 +1572,9 @@
     }
     drawingState.spec.batch_qty = Math.max(1, parseInt(document.getElementById("drwBatchQty")?.value, 10) || 50);
     drawingState.spec.stability = document.getElementById("drwStabilitySel")?.value || "STABLE";
+    drawingState.spec.machine_class = document.getElementById("drwMachineSel")?.value || "STANDARD_CNC";
+    drawingState.spec.coolant_mode = document.getElementById("drwCoolantSel")?.value || "FLOOD";
+    drawingState.spec.has_scale_crust = (document.getElementById("drwScaleSel")?.value || "CLEAN") === "SCALE";
     drawingState.spec.include_holders = document.getElementById("drwIncludeHoldersChk")?.checked !== false;
     drawingState.spec.prefer_brand = document.getElementById("drwBrandSel")?.value || "HARDTOOL";
 
@@ -1598,11 +1607,92 @@
     if (bInp) bInp.value = spec.batch_qty;
     const stSel = document.getElementById("drwStabilitySel");
     if (stSel) stSel.value = spec.stability;
+    const mSel = document.getElementById("drwMachineSel");
+    if (mSel && spec.machine_class) mSel.value = spec.machine_class;
+    const cSel = document.getElementById("drwCoolantSel");
+    if (cSel && spec.coolant_mode) cSel.value = spec.coolant_mode;
+    const scSel = document.getElementById("drwScaleSel");
+    if (scSel) scSel.value = spec.has_scale_crust ? "SCALE" : "CLEAN";
     const hChk = document.getElementById("drwIncludeHoldersChk");
     if (hChk) hChk.checked = spec.include_holders !== false;
     const brSel = document.getElementById("drwBrandSel");
     if (brSel && spec.prefer_brand) brSel.value = spec.prefer_brand;
+
+    // Sync quick-confirm card from current features
+    const odFeat = (spec.features || []).find((f) => f.kind === "EXTERNAL_ROUGH");
+    const idFeat = (spec.features || []).find((f) => f.kind === "INTERNAL_BORE");
+    const fcFeat = (spec.features || []).find((f) => f.kind === "EXTERNAL_FACING");
+    const qcOdChk = document.getElementById("drwQcOdEnable");
+    const qcOdIn = document.getElementById("drwQcOdDiam");
+    if (qcOdChk) qcOdChk.checked = !!odFeat;
+    if (qcOdIn) qcOdIn.value = odFeat && odFeat.diameter_mm != null ? odFeat.diameter_mm : "";
+    const qcIdChk = document.getElementById("drwQcIdEnable");
+    const qcIdIn = document.getElementById("drwQcIdDiam");
+    if (qcIdChk) qcIdChk.checked = !!idFeat;
+    if (qcIdIn) qcIdIn.value = idFeat && idFeat.diameter_mm != null ? idFeat.diameter_mm : "";
+    const qcLen = document.getElementById("drwQcLen");
+    const lenVal = (idFeat && idFeat.length_or_depth_mm) || (odFeat && odFeat.length_or_depth_mm) || spec.envelope_length_mm;
+    if (qcLen) qcLen.value = lenVal != null ? lenVal : "";
+    const qcFc = document.getElementById("drwQcFacing");
+    if (qcFc) qcFc.checked = !!fcFeat;
   }
+
+  function applyQuickConfirmBlueprint() {
+    if (!drawingState.spec) return;
+    const odOn = document.getElementById("drwQcOdEnable")?.checked;
+    const odVal = parseFloat(document.getElementById("drwQcOdDiam")?.value || "");
+    const idOn = document.getElementById("drwQcIdEnable")?.checked;
+    const idVal = parseFloat(document.getElementById("drwQcIdDiam")?.value || "");
+    const lenVal = parseFloat(document.getElementById("drwQcLen")?.value || "");
+    const fcOn = document.getElementById("drwQcFacing")?.checked;
+
+    const rest = (drawingState.spec.features || []).filter(
+      (f) => !["EXTERNAL_ROUGH", "INTERNAL_BORE", "EXTERNAL_FACING"].includes(f.kind)
+    );
+    const next = [];
+    if (fcOn) {
+      next.push({
+        id: "qc-facing",
+        kind: "EXTERNAL_FACING",
+        title: "Подрезка торца (токарная)",
+        diameter_mm: Number.isFinite(odVal) ? odVal : null,
+        length_or_depth_mm: Number.isFinite(lenVal) ? lenVal : null,
+        count: 1,
+        source: "USER",
+        notes: "Подтверждено технологом",
+      });
+    }
+    if (odOn) {
+      const dOd = Number.isFinite(odVal) ? odVal : 100;
+      next.push({
+        id: "qc-od",
+        kind: "EXTERNAL_ROUGH",
+        title: `Наружное точение Ø${dOd}`,
+        diameter_mm: dOd,
+        length_or_depth_mm: Number.isFinite(lenVal) ? lenVal : 100,
+        count: 1,
+        source: "USER",
+        notes: "Подтверждено технологом",
+      });
+    }
+    if (idOn) {
+      const dId = Number.isFinite(idVal) ? idVal : null;
+      next.push({
+        id: "qc-id",
+        kind: "INTERNAL_BORE",
+        title: dId ? `Внутреннее растачивание Ø${dId}` : "Растачивание внутреннего диаметра",
+        diameter_mm: dId,
+        length_or_depth_mm: Number.isFinite(lenVal) ? lenVal : null,
+        count: 1,
+        source: "USER",
+        notes: "Подтверждено технологом",
+      });
+    }
+    drawingState.spec.features = [...next, ...rest];
+    recomputeDrawingPlan();
+    showToast("Размеры и операции применены к маршруту");
+  }
+  global.applyQuickConfirmBlueprint = applyQuickConfirmBlueprint;
 
   // ---------------------------------------------------------------------------
   // 6. Interactive Feature Editing (Add / Edit / Delete Features)
@@ -1805,6 +1895,7 @@
       PDF_TEXT_ESKD_PARSER: "PDF ЕСКД-парсер текста",
       ANALYZING: "⏳ Распознавание чертежа (Vision AI)...",
       GEMINI_VISION_AI: "🤖 Vision AI (авто-распознавание)",
+      OFFLINE_OCR_ESKD_PARSER: "🔎 Офлайн OCR (0°/90°) + ЕСКД-парсер",
       IMAGE_PREVIEW_AND_TT: "Изображение + ТТ чертежа",
       DEMO_ESKD_PARSER: "Демо-чертёж ЕСКД",
       ESKD_TEXT_PARSER: "ЕСКД-анализатор текста",

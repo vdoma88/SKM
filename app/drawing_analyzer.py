@@ -16,10 +16,14 @@ Supports:
 from __future__ import annotations
 
 import base64
+import io
 import json
 import math
 import os
 import re
+import shutil
+import subprocess
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -1015,6 +1019,150 @@ def _normalize_vision_features(feats: List[DrawingFeature]) -> List[DrawingFeatu
     return merged or feats
 
 
+def _preprocess_blueprint_image(file_bytes: bytes, mime_type: str) -> Tuple[bytes, str]:
+    """Enhances contrast and suppresses monitor moire/glare before Vision AI or OCR."""
+    try:
+        from PIL import Image, ImageEnhance, ImageOps  # type: ignore
+    except ImportError:
+        return file_bytes, mime_type
+
+    try:
+        img = Image.open(io.BytesIO(file_bytes))
+        img = ImageOps.exif_transpose(img).convert("L")
+        img = ImageOps.autocontrast(img, cutoff=1)
+        img = ImageEnhance.Sharpness(img).enhance(1.4)
+        out = io.BytesIO()
+        img.save(out, format="PNG")
+        return out.getvalue(), "image/png"
+    except Exception:
+        return file_bytes, mime_type
+
+
+def _rotate_image_bytes(file_bytes: bytes, angle_deg: int) -> Optional[bytes]:
+    if angle_deg % 360 == 0:
+        return file_bytes
+    try:
+        from PIL import Image  # type: ignore
+        img = Image.open(io.BytesIO(file_bytes))
+        rot = img.rotate(angle_deg, expand=True)
+        out = io.BytesIO()
+        rot.save(out, format="PNG")
+        return out.getvalue()
+    except Exception:
+        return None
+
+
+def _normalize_ocr_text(raw: str) -> str:
+    txt = (raw or "").strip()
+    if not txt:
+        return ""
+    # Common OCR confusion for Ø before digits: Q/O/Ф/0 + 3-digit diameter or explicit Ø
+    txt = re.sub(r"(?<!\w)[Фф]\s*(\d{2,3}(?:[.,]\d)?)", r"Ø\1", txt)
+    return txt
+
+
+def _run_ocr_single_bytes(img_bytes: bytes) -> str:
+    # 1. RapidOCR (optional)
+    try:
+        from rapidocr_onnxruntime import RapidOCR  # type: ignore
+        engine = RapidOCR()
+        res, _ = engine(img_bytes)
+        if res:
+            return "\n".join(str(item[1]) for item in res if len(item) >= 2 and item[1])
+    except Exception:
+        pass
+
+    # 2. pytesseract (optional)
+    try:
+        import pytesseract  # type: ignore
+        from PIL import Image  # type: ignore
+        img = Image.open(io.BytesIO(img_bytes))
+        txt = pytesseract.image_to_string(img, lang="rus+eng")
+        if txt and txt.strip():
+            return txt
+    except Exception:
+        pass
+
+    # 3. tesseract CLI (optional)
+    tess_bin = shutil.which("tesseract")
+    if tess_bin:
+        try:
+            with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
+                tf.write(img_bytes)
+                tmp_path = tf.name
+            try:
+                proc = subprocess.run(
+                    [tess_bin, tmp_path, "stdout", "-l", "rus+eng"],
+                    capture_output=True, text=True, timeout=12, check=False,
+                )
+                if proc.stdout and proc.stdout.strip():
+                    return proc.stdout
+            finally:
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+        except Exception:
+            pass
+
+    # 4. Windows built-in WinRT OCR fallback (zero extra packages on Windows 10/11)
+    if os.name == "nt":
+        try:
+            with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
+                tf.write(img_bytes)
+                tmp_path = tf.name
+            try:
+                ps_script = (
+                    "$ErrorActionPreference='Stop';"
+                    "Add-Type -AssemblyName System.Runtime.WindowsRuntime;"
+                    "$null=[Windows.Storage.StorageFile,Windows.Storage,ContentType=WindowsRuntime];"
+                    "$null=[Windows.Graphics.Imaging.BitmapDecoder,Windows.Graphics.Imaging,ContentType=WindowsRuntime];"
+                    "$null=[Windows.Media.Ocr.OcrEngine,Windows.Foundation,ContentType=WindowsRuntime];"
+                    "function Await($op,$t){"
+                    "$m=[System.WindowsRuntimeSystemExtensions].GetMethods()|Where-Object{$_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.IsGenericMethod}|Select-Object -First 1;"
+                    "$task=$m.MakeGenericMethod($t).Invoke($null,@($op));$task.Wait();return $task.Result};"
+                    f"$f=Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync('{tmp_path}')) ([Windows.Storage.StorageFile]);"
+                    "$s=Await ($f.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream]);"
+                    "$d=Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($s)) ([Windows.Graphics.Imaging.BitmapDecoder]);"
+                    "$bmp=Await ($d.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap]);"
+                    "$eng=[Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages();"
+                    "if($eng){$res=Await ($eng.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult]);$res.Text}"
+                )
+                proc = subprocess.run(
+                    ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
+                    capture_output=True, text=True, timeout=15, check=False, encoding="utf-8", errors="ignore",
+                )
+                if proc.stdout and proc.stdout.strip():
+                    return proc.stdout
+            finally:
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+        except Exception:
+            pass
+
+    return ""
+
+
+def _extract_text_offline_ocr(file_bytes: bytes, mime_type: str = "image/png") -> str:
+    """Runs offline OCR in 0° and 90° orientations so vertical ESKD dimensions are captured."""
+    prep_bytes, _ = _preprocess_blueprint_image(file_bytes, mime_type)
+    chunks: List[str] = []
+    seen_lines: set[str] = set()
+    for angle in (0, 90):
+        candidate = _rotate_image_bytes(prep_bytes, angle) if angle != 0 else prep_bytes
+        if not candidate:
+            continue
+        raw = _run_ocr_single_bytes(candidate)
+        for line in _normalize_ocr_text(raw).splitlines():
+            clean_ln = line.strip()
+            if len(clean_ln) >= 2 and clean_ln not in seen_lines:
+                seen_lines.add(clean_ln)
+                chunks.append(clean_ln)
+    return "\n".join(chunks)
+
+
 def analyze_blueprint_with_gemini_vision(
     file_bytes: bytes,
     mime_type: str,
@@ -1024,6 +1172,9 @@ def analyze_blueprint_with_gemini_vision(
     stability: Literal["STABLE", "INTERRUPTED", "UNSTABLE"] = "STABLE",
     include_holders: bool = True,
     error_out: Optional[List[str]] = None,
+    coolant_mode: Literal["FLOOD", "DRY", "MQL", "HIGH_PRESSURE"] = "FLOOD",
+    has_scale_crust: bool = False,
+    machine_class: Literal["STANDARD_CNC", "VTL_HEAVY", "LIGHT_LATHE"] = "STANDARD_CNC",
 ) -> Optional[DrawingSpec]:
     """
     Universal Vision AI REST client (stdlib urllib only) to read scanned raster blueprints.
@@ -1046,30 +1197,36 @@ def analyze_blueprint_with_gemini_vision(
                 "Замените GEMINI_API_KEY в Render на бесплатный ключ Groq (gsk_..., console.groq.com) или OpenRouter (sk-or-v1-...)."
             )
         return None
+    if mime_type.startswith("image/"):
+        file_bytes, mime_type = _preprocess_blueprint_image(file_bytes, mime_type)
     b64_img = base64.b64encode(file_bytes).decode("ascii")
 
     prompt = (
         "You are a senior CNC technologist & ESKD blueprint engineer. Analyze this engineering drawing and build a CONCISE, "
-        "realistic CNC operation route (typically 3 to 7 operations total — DO NOT create a separate operation for every single diameter step or linear length!).\n"
-        "STRICT RULES:\n"
-        "1. If the part is a rotational turned part (втулка, вал, фланец, кольцо, ось, шкив):\n"
-        "   - Group ALL rough external diameters into ONE 'EXTERNAL_ROUGH' operation (use max outer diameter).\n"
+        "realistic CNC operation route (typically 2 to 7 operations total — DO NOT create a separate operation for every single diameter step or linear length!).\n"
+        "STRICT ESKD & TURNING RULES:\n"
+        "1. If the part is a rotational turned part (втулка, вал, фланец, кольцо, ось, шкив, раскатка):\n"
+        "   - ESKD NO-MACHINING SYMBOL (круг внутри галочки / circle inside roughness checkmark): if an outer or inner surface has the 'without removal of material' symbol (○ in checkmark), DO NOT create EXTERNAL_ROUGH or any machining operation for it!\n"
+        "   - BLACK-SHADED ALLOWANCE & HANDWRITTEN PEN CORRECTIONS: solid black/shaded regions show the stock allowance being removed; handwritten pen corrections (e.g. blue pen Ø219,0 -0,2 over Ø218,4 -0,3) take priority or must be noted in diameter_mm/title.\n"
+        "   - VERTICAL DIMENSIONS: carefully read 90°-rotated vertical dimension text (e.g. Ø340, Ø218.4, Ø204) and distinguish outer diameters from internal bores in half-section views.\n"
+        "   - Group ALL machined rough external diameters into ONE 'EXTERNAL_ROUGH' operation (use max machined outer diameter).\n"
+        "   - If a face is machined on a lathe/VTL (подрезка торца), use 'EXTERNAL_FACING' (NOT 'FACE_MILL').\n"
         "   - Group ALL precision/smooth external diameters (Ra <= 1.6 or h6/h7/k6/g6) into ONE 'EXTERNAL_FINISH' operation.\n"
         "   - Group rough/stepped internal bores into ONE 'INTERNAL_BORE' operation.\n"
         "   - Put ANY internal hole with UPPERCASE tolerance H7, H8, H6, or IT6 (e.g. Ø32 H7) into 'HOLE_PRECISION' (NOT INTERNAL_BORE).\n"
-        "   - NEVER create 'FACE_MILL' or 'SHOULDER_POCKET' for chamfers (фаска 1x45°), axial lengths (10, 22, 27), or turned steps! Chamfers are turned by the same lathe insert.\n"
+        "   - NEVER create 'FACE_MILL' or 'SHOULDER_POCKET' for chamfers (фаска 1x45°, 15x45°, 5x45°), axial lengths, or turned steps! Chamfers are turned by the same lathe insert.\n"
         "   - Only use FACE_MILL / SHOULDER_POCKET if there are genuine milled flats, keyways (шпоночный паз), or prismatic pockets.\n"
         "2. Grooves (канавка/проточка) -> 'GROOVE_PARTING' with width_mm (e.g. 6).\n"
         "3. Small drilled / radial holes (e.g. '2 отв. Ø2') -> 'HOLE_DRILL' with exact diameter_mm and count.\n"
         "Return ONLY valid JSON (no markdown, no explanation) with this exact schema:\n"
         "{\n"
-        '  "part_name": "short Russian part name, e.g. Втулка ступенчатая Ø58x70",\n'
+        '  "part_name": "short Russian part name, e.g. Кольцо раскатное Ø340 / Ø218.4x161",\n'
         '  "material_text": "material & hardness from title block, or Сталь 45 if not specified on drawing",\n'
         '  "envelope_diameter_mm": number or null,\n'
         '  "envelope_length_mm": number or null,\n'
         '  "ra_min_um": number or null,\n'
         '  "features": [\n'
-        '    {"kind": "EXTERNAL_ROUGH|EXTERNAL_FINISH|INTERNAL_BORE|GROOVE_PARTING|THREAD_EXTERNAL|THREAD_INTERNAL|HOLE_DRILL|HOLE_PRECISION|FACE_MILL|SHOULDER_POCKET|COPY_3D",\n'
+        '    {"kind": "EXTERNAL_ROUGH|EXTERNAL_FINISH|EXTERNAL_FACING|INTERNAL_BORE|GROOVE_PARTING|THREAD_EXTERNAL|THREAD_INTERNAL|HOLE_DRILL|HOLE_PRECISION|FACE_MILL|SHOULDER_POCKET|COPY_3D",\n'
         '     "title": "Russian description", "diameter_mm": number|null, "length_or_depth_mm": number|null,\n'
         '     "width_mm": number|null, "count": int, "thread_code": "M12"|null, "tolerance": "H7"|"H8"|"IT6"|null,\n'
         '     "ra_um": number|null, "hole_type": "BLIND"|"THROUGH"}\n'
@@ -1216,7 +1373,7 @@ def analyze_blueprint_with_gemini_vision(
     sg, grp, mat_disp, hrc_val = detect_material(str(data.get("material_text", "")))
     feats: List[DrawingFeature] = []
     valid_kinds = {
-        "EXTERNAL_ROUGH", "EXTERNAL_FINISH", "INTERNAL_BORE", "GROOVE_PARTING",
+        "EXTERNAL_ROUGH", "EXTERNAL_FINISH", "EXTERNAL_FACING", "INTERNAL_BORE", "GROOVE_PARTING",
         "THREAD_EXTERNAL", "THREAD_INTERNAL", "HOLE_DRILL", "HOLE_PRECISION",
         "FACE_MILL", "SHOULDER_POCKET", "COPY_3D",
     }
@@ -1264,6 +1421,9 @@ def analyze_blueprint_with_gemini_vision(
         ra_min_um=float(data["ra_min_um"]) if data.get("ra_min_um") else None,
         batch_qty=batch_qty,
         stability=stability,
+        coolant_mode=coolant_mode,
+        has_scale_crust=has_scale_crust,
+        machine_class=machine_class,
         include_holders=include_holders,
         features=feats,
     )
@@ -1883,12 +2043,21 @@ def analyze_uploaded_drawing(repo: Any, req: DrawingAnalyzeRequest) -> DrawingAn
         api_key = resolve_vision_api_key(req.gemini_api_key)
         if api_key:
             vision_spec = analyze_blueprint_with_gemini_vision(
-                raw_bytes, mime, api_key, fname, req.batch_qty, req.stability, req.include_holders, error_out=vision_errors
+                raw_bytes, mime, api_key, fname, req.batch_qty, req.stability, req.include_holders,
+                error_out=vision_errors,
+                coolant_mode=req.coolant_mode,
+                has_scale_crust=req.has_scale_crust,
+                machine_class=req.machine_class,
             )
             if vision_spec:
                 method = "GEMINI_VISION_AI"
         if vision_spec is None:
-            method = "IMAGE_PREVIEW_AND_TT"
+            ocr_txt = _extract_text_offline_ocr(raw_bytes, mime)
+            if ocr_txt.strip():
+                extracted_text = (extracted_text + "\n" + ocr_txt).strip()
+                method = "OFFLINE_OCR_ESKD_PARSER"
+            else:
+                method = "IMAGE_PREVIEW_AND_TT"
 
     elif raw_bytes and not extracted_text:
         extracted_text = raw_bytes.decode("utf-8", errors="ignore").strip()

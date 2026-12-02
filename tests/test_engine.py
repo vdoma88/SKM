@@ -923,6 +923,32 @@ def test_drawing_vtl_1512_scale_impact_dry_and_blank_image():
     assert resp.plan.kit_lines[1].shared_with_step == resp.plan.kit_lines[0].step_no
 
 
+def test_offline_ocr_rotation_and_eskd_normalization(monkeypatch):
+    import app.drawing_analyzer as da
+
+    def fake_ocr(img_bytes):
+        if b"rot90" in img_bytes:
+            return "Внутр. Ф218,4\nL=155"
+        return "Станок 1512, без СОЖ, корка, торец"
+
+    monkeypatch.setattr(da, "_run_ocr_single_bytes", fake_ocr)
+    monkeypatch.setattr(da, "_rotate_image_bytes", lambda b, a: b + b"rot90")
+
+    txt = da._extract_text_offline_ocr(b"imgbytes", "image/jpeg")
+    assert "Ø218,4" in txt
+    assert "Станок 1512" in txt
+
+    repo = ToolingRepository(db_url="")
+    resp = da.analyze_uploaded_drawing(
+        repo,
+        DrawingAnalyzeRequest(filename="scan.jpg", content_base64=base64.b64encode(b"imgbytes").decode("ascii")),
+    )
+    assert resp.analysis_method == "OFFLINE_OCR_ESKD_PARSER"
+    assert resp.plan.spec.machine_class == "VTL_HEAVY"
+    assert resp.plan.spec.coolant_mode == "DRY"
+    assert any(ln.iso_code == "CNMG 190612-GR" for ln in resp.plan.kit_lines)
+
+
 if __name__ == "__main__":
     test_iso1832_pg_rounding_and_expanded_codes()
     test_kienzle_turning_and_milling()

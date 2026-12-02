@@ -333,8 +333,33 @@
               <div class="field-label"><span>Условия СПИД</span></div>
               <select id="drwStabilitySel" onchange="recomputeDrawingPlan()">
                 <option value="STABLE">Стабильные</option>
-                <option value="INTERRUPTED">Прерывистые / корка</option>
+                <option value="INTERRUPTED">Прерывистые / на удар</option>
                 <option value="UNSTABLE">Нежёсткий вылет</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="drw-spec-grid" style="margin-top:8px;">
+            <div class="field" style="margin-bottom:0;">
+              <div class="field-label"><span>Станок</span></div>
+              <select id="drwMachineSel" onchange="recomputeDrawingPlan()">
+                <option value="STANDARD_CNC">Токарный ЧПУ (стандарт)</option>
+                <option value="VTL_HEAVY">Карусельный 1512 / тяжёлый</option>
+                <option value="LIGHT_LATHE">Лёгкий токарный</option>
+              </select>
+            </div>
+            <div class="field" style="margin-bottom:0;">
+              <div class="field-label"><span>Подача СОЖ</span></div>
+              <select id="drwCoolantSel" onchange="recomputeDrawingPlan()">
+                <option value="FLOOD">С СОЖ (эмульсия)</option>
+                <option value="DRY">Без СОЖ (насухо)</option>
+              </select>
+            </div>
+            <div class="field" style="margin-bottom:0;">
+              <div class="field-label"><span>Заготовка</span></div>
+              <select id="drwScaleSel" onchange="recomputeDrawingPlan()">
+                <option value="CLEAN">Прокат / чистая</option>
+                <option value="SCALE">Корка / поковка / наплывы</option>
               </select>
             </div>
           </div>
@@ -360,6 +385,31 @@
             </label>
           </div>
 
+          <div id="drwQuickConfirmCard" class="drw-add-form" style="margin-bottom:10px;background:var(--bg-elevated,rgba(255,255,255,0.03));">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:8px;flex-wrap:wrap;">
+              <span style="font-size:11.5px;font-weight:800;color:var(--accent);text-transform:uppercase;">Быстрая проверка размеров (если фото размытое)</span>
+              <button type="button" class="v-btn accent" style="padding:3px 9px;font-size:11px;" onclick="applyQuickConfirmBlueprint()">Применить к маршруту</button>
+            </div>
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:8px;align-items:end;">
+              <label class="field" style="margin:0;">
+                <span class="field-label" style="font-size:11px;"><input type="checkbox" id="drwQcOdEnable" style="margin-right:4px;" />Наруж. Ø (точить)</span>
+                <input type="number" id="drwQcOdDiam" step="0.5" placeholder="Не точить (○)" />
+              </label>
+              <label class="field" style="margin:0;">
+                <span class="field-label" style="font-size:11px;"><input type="checkbox" id="drwQcIdEnable" style="margin-right:4px;" />Внутр. Ø (расточка)</span>
+                <input type="number" id="drwQcIdDiam" step="0.5" placeholder="напр. 218.4" />
+              </label>
+              <label class="field" style="margin:0;">
+                <span class="field-label" style="font-size:11px;">Длина / глуб., мм</span>
+                <input type="number" id="drwQcLen" step="1" placeholder="напр. 155" />
+              </label>
+              <label class="switch-row" style="padding:6px 8px;margin:0;">
+                <span style="font-size:11.5px;">Торец (подрезка)</span>
+                <input type="checkbox" id="drwQcFacing" />
+              </label>
+            </div>
+          </div>
+
           <div id="drwFeaturesList" class="drw-features-list"></div>
 
           <form id="drwAddFeatureBox" class="drw-add-form" style="display:none;" onsubmit="submitAddDrawingFeature(event)">
@@ -368,6 +418,7 @@
               <select id="drwNewKind">
                 <option value="EXTERNAL_ROUGH">Наружное точение</option>
                 <option value="EXTERNAL_FINISH">Чистовое точение (Ra)</option>
+                <option value="EXTERNAL_FACING">Подрезка торца (токарная)</option>
                 <option value="INTERNAL_BORE">Внутренняя расточка</option>
                 <option value="GROOVE_PARTING">Канавка / Отрезка</option>
                 <option value="THREAD_EXTERNAL">Наружная резьба</option>
