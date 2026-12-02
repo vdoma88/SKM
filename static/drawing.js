@@ -70,6 +70,7 @@
   const FEATURE_KIND_LABELS = {
     EXTERNAL_ROUGH: "Наружное точение (черн./получист.)",
     EXTERNAL_FINISH: "Чистовое точение (Ra ≤ 1.6)",
+    EXTERNAL_FACING: "Подрезка торца (токарная)",
     INTERNAL_BORE: "Внутреннее растачивание",
     GROOVE_PARTING: "Канавка / Отрезка",
     THREAD_EXTERNAL: "Наружная резьба резцом",

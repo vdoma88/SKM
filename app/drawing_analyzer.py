@@ -39,6 +39,7 @@ from app.threading import THREAD_BY_CODE, calculate_hole_finishing, calculate_th
 FeatureKind = Literal[
     "EXTERNAL_ROUGH",
     "EXTERNAL_FINISH",
+    "EXTERNAL_FACING",
     "INTERNAL_BORE",
     "GROOVE_PARTING",
     "THREAD_EXTERNAL",
@@ -79,6 +80,9 @@ class DrawingSpec(BaseModel):
     ra_min_um: Optional[float] = None
     batch_qty: int = Field(50, ge=1, le=100000)
     stability: Literal["STABLE", "INTERRUPTED", "UNSTABLE"] = "STABLE"
+    coolant_mode: Literal["FLOOD", "DRY", "MQL", "HIGH_PRESSURE"] = "FLOOD"
+    has_scale_crust: bool = False
+    machine_class: Literal["STANDARD_CNC", "VTL_HEAVY", "LIGHT_LATHE"] = "STANDARD_CNC"
     include_holders: bool = True
     prefer_brand: Literal["HARDTOOL", "ALL", "ISO Generic"] = "HARDTOOL"
     features: List[DrawingFeature] = []
@@ -131,6 +135,9 @@ class DrawingAnalyzeRequest(BaseModel):
     notes_text: str = ""
     batch_qty: int = Field(50, ge=1, le=100000)
     stability: Literal["STABLE", "INTERRUPTED", "UNSTABLE"] = "STABLE"
+    coolant_mode: Literal["FLOOD", "DRY", "MQL", "HIGH_PRESSURE"] = "FLOOD"
+    has_scale_crust: bool = False
+    machine_class: Literal["STANDARD_CNC", "VTL_HEAVY", "LIGHT_LATHE"] = "STANDARD_CNC"
     include_holders: bool = True
     prefer_brand: Literal["HARDTOOL", "ALL", "ISO Generic"] = "HARDTOOL"
     gemini_api_key: Optional[str] = None
@@ -333,6 +340,9 @@ def parse_drawing_annotations(
     batch_qty: int = 50,
     stability: Literal["STABLE", "INTERRUPTED", "UNSTABLE"] = "STABLE",
     include_holders: bool = True,
+    coolant_mode: Literal["FLOOD", "DRY", "MQL", "HIGH_PRESSURE"] = "FLOOD",
+    has_scale_crust: bool = False,
+    machine_class: Literal["STANDARD_CNC", "VTL_HEAVY", "LIGHT_LATHE"] = "STANDARD_CNC",
 ) -> DrawingSpec:
     """Builds a structured DrawingSpec from ESKD text annotations + optional DXF geometry."""
     full_text = text or ""
@@ -341,6 +351,15 @@ def parse_drawing_annotations(
 
     low = full_text.lower()
     sg, grp, mat_disp, hrc_val = detect_material(full_text)
+
+    if coolant_mode == "FLOOD" and any(w in low for w in ("без сож", "без подач", "насухо", "сухое", "без охлажд")):
+        coolant_mode = "DRY"
+    if not has_scale_crust and any(w in low for w in ("корк", "окалин", "поковк", "раскат", "отливк", "штампов", "кузниц", "наплыв", "заусенец")):
+        has_scale_crust = True
+    if machine_class == "STANDARD_CNC" and re.search(r"(?:карусель|1512|1516|1525|1532|тяж[её]л\w*\s+токар|лоботокар)", low):
+        machine_class = "VTL_HEAVY"
+    if stability == "STABLE" and any(w in low for w in ("удар", "прерывист", "наплыв", "заусенец", "неравномерн")):
+        stability = "INTERRUPTED"
 
     features: List[DrawingFeature] = []
     fid_seq = 1
@@ -356,7 +375,14 @@ def parse_drawing_annotations(
     ra_min = min(ra_matches) if ra_matches else None
 
     # 2. Detect Part Type hints
-    has_turning_kw = any(w in low for w in ("вал", "втулк", "точен", "токар", "шкив", "палец", "ось", "фланец", "проточ", "канавк", "отрезк", "расточ"))
+    has_turning_kw = any(
+        w in low
+        for w in (
+            "вал", "втулк", "точен", "токар", "шкив", "палец", "ось", "фланец",
+            "проточ", "канавк", "отрезк", "расточ", "карусель", "1512", "1516",
+            "вн. диаметр", "вн диаметр", "внутр. диаметр", "внутренний диаметр", "кольц",
+        )
+    )
     low_no_tm = low.replace("резьбофрез", "")
     has_milling_kw = any(w in low_no_tm for w in ("корпус", "плит", "кронштейн", "фрезер", "карман", "уступ", "лыск", "паз", "плоскост", "крышк"))
 
@@ -508,7 +534,7 @@ def parse_drawing_annotations(
                         notes="Осевое сверление (монолит ЦТ / коронка / U-сверло)",
                     )
                 )
-        elif any(w in ctx for w in ("внутр", "расточ", "отверстие")):
+        elif any(w in ctx for w in ("внутр", "вн.", "вн ", "расточ", "отверстие", "дыр")):
             features.append(
                 DrawingFeature(
                     id=next_id(),
@@ -517,7 +543,7 @@ def parse_drawing_annotations(
                     diameter_mm=diam,
                     length_or_depth_mm=depth or round(diam * 1.5, 1),
                     count=1,
-                    notes="Расточная державка с позитивной пластиной",
+                    notes="Расточная державка / борштанга",
                 )
             )
         else:
@@ -556,7 +582,38 @@ def parse_drawing_annotations(
     if len_m:
         env_l = float(len_m.group(1))
 
-    if has_turning_kw or (outer_diam_candidates and not has_milling_kw):
+    has_internal_hint = any(w in low for w in ("вн. диаметр", "вн диаметр", "внут. диаметр", "внутренний диаметр", "внутр. диаметр", "расточ", "конус на дыр"))
+    if has_internal_hint and not any(f.kind == "INTERNAL_BORE" for f in features):
+        features.append(
+            DrawingFeature(
+                id=next_id(),
+                kind="INTERNAL_BORE",
+                title="Растачивание внутреннего диаметра",
+                diameter_mm=None,
+                length_or_depth_mm=env_l,
+                count=1,
+                notes="Уточните внутренний диаметр и глубину по чертежу",
+            )
+        )
+
+    has_facing_kw = any(w in low for w in ("торец", "торцев", "торцов"))
+    if has_facing_kw and (has_turning_kw or not has_milling_kw):
+        features.insert(
+            0,
+            DrawingFeature(
+                id=next_id(),
+                kind="EXTERNAL_FACING",
+                title="Подрезка торца (токарная)",
+                diameter_mm=env_d,
+                length_or_depth_mm=env_l,
+                count=1,
+                notes="Торцевание на токарном / карусельном станке",
+            ),
+        )
+
+    has_explicit_od_kw = any(w in low for w in ("наруж", "вал", "проточ"))
+    has_other_turn = any(f.kind in ("INTERNAL_BORE", "EXTERNAL_FACING", "GROOVE_PARTING", "THREAD_EXTERNAL") for f in features)
+    if (outer_diam_candidates and (has_turning_kw or not has_milling_kw)) or has_explicit_od_kw or (has_turning_kw and not has_other_turn):
         d_turn = env_d or 60.0
         features.insert(
             0,
@@ -586,7 +643,7 @@ def parse_drawing_annotations(
             )
 
     if has_milling_kw:
-        if any(w in low for w in ("плоскост", "торец", "плит", "корпус", "фланец")):
+        if any(w in low for w in ("плоскост", "плит", "корпус", "фланец")) or (has_facing_kw and not has_turning_kw):
             features.insert(
                 0,
                 DrawingFeature(
@@ -621,8 +678,8 @@ def parse_drawing_annotations(
                 )
             )
 
-    # Fallback if text had minimal hints: create sensible starter turning or milling op
-    if not features:
+    # Only create a starter op if user actually entered text hints; do NOT hallucinate Ø60x100 on blank/unrecognized images
+    if not features and full_text.strip():
         features.append(
             DrawingFeature(
                 id=next_id(),
@@ -631,11 +688,11 @@ def parse_drawing_annotations(
                 diameter_mm=60.0,
                 length_or_depth_mm=100.0,
                 count=1,
-                notes="Добавьте отверстия, резьбы или канавки с чертежа при необходимости",
+                notes="Добавьте диаметры, отверстия или операции с чертежа при необходимости",
             )
         )
 
-    has_turn_feat = any(f.kind in ("EXTERNAL_ROUGH", "EXTERNAL_FINISH", "INTERNAL_BORE", "GROOVE_PARTING", "THREAD_EXTERNAL") for f in features)
+    has_turn_feat = any(f.kind in ("EXTERNAL_ROUGH", "EXTERNAL_FINISH", "EXTERNAL_FACING", "INTERNAL_BORE", "GROOVE_PARTING", "THREAD_EXTERNAL") for f in features)
     has_mill_or_hole = any(f.kind in ("FACE_MILL", "SHOULDER_POCKET", "COPY_3D", "HOLE_DRILL", "HOLE_PRECISION", "THREAD_INTERNAL") for f in features)
     if has_turn_feat and has_mill_or_hole:
         part_type: Literal["SHAFT_TURNED", "PRISMATIC_MILLED", "MILL_TURN"] = "MILL_TURN"
@@ -656,6 +713,9 @@ def parse_drawing_annotations(
         ra_min_um=ra_min,
         batch_qty=batch_qty,
         stability=stability,
+        coolant_mode=coolant_mode,
+        has_scale_crust=has_scale_crust,
+        machine_class=machine_class,
         include_holders=include_holders,
         features=features,
     )
@@ -1298,6 +1358,31 @@ def _calc_batch_qty(pack_qty: int, edges: int, batch_qty: int, feat_count: int, 
     return packs * pack_qty
 
 
+def _pick_best_holder(
+    ins: Dict[str, Any],
+    feat_kind: str,
+    bore_diam_mm: Optional[float] = None,
+    has_bore_in_spec: bool = False,
+) -> Optional[Dict[str, Any]]:
+    holders = ins.get("holders") or []
+    if not holders:
+        return None
+    want_boring = feat_kind == "INTERNAL_BORE" or (feat_kind == "EXTERNAL_FACING" and has_bore_in_spec)
+    if want_boring:
+        bars = [h for h in holders if h.get("category") == "BORING_BAR"]
+        if bars:
+            if bore_diam_mm is not None:
+                fitting = [h for h in bars if float(h.get("min_bore_diameter_mm") or 0.0) <= bore_diam_mm]
+                if fitting:
+                    return max(fitting, key=lambda h: float(h.get("min_bore_diameter_mm") or 0.0))
+            return max(bars, key=lambda h: float(h.get("min_bore_diameter_mm") or 0.0))
+    else:
+        ext = [h for h in holders if h.get("category") == "TURNING_EXTERNAL"]
+        if ext:
+            return ext[0]
+    return holders[0]
+
+
 def recommend_tooling_for_blueprint(repo: Any, spec: DrawingSpec) -> DrawingToolingPlan:
     inserts = repo.list_inserts()
     iso_g = spec.iso_group
@@ -1307,6 +1392,29 @@ def recommend_tooling_for_blueprint(repo: Any, spec: DrawingSpec) -> DrawingTool
     kit_lines: List[ToolingKitLine] = []
     warnings: List[str] = []
     step_no = 10
+
+    is_heavy_impact = (
+        spec.stability in ("INTERRUPTED", "UNSTABLE")
+        or spec.has_scale_crust
+        or spec.machine_class == "VTL_HEAVY"
+    )
+    is_dry = spec.coolant_mode == "DRY"
+    has_bore_in_spec = any(f.kind == "INTERNAL_BORE" for f in spec.features)
+
+    if is_heavy_impact or is_dry:
+        conds = []
+        if spec.machine_class == "VTL_HEAVY":
+            conds.append("карусельный станок (1512/тяжёлый)")
+        if spec.has_scale_crust:
+            conds.append("корка / наплывы / поковка")
+        if spec.stability in ("INTERRUPTED", "UNSTABLE"):
+            conds.append("прерывистое резание (на удар)")
+        if is_dry:
+            conds.append("без СОЖ (сухое точение)")
+        warnings.append(
+            f"Тяжёлые условия ({', '.join(conds)}): исключены тонкие пластины WNMG 0804 / сплав P1; "
+            "приоритет отдан массивным ромбам CNMG 190612-GR (H8250) при Vc 80–120 м/мин и подаче f=0.28–0.45 мм/об."
+        )
 
     for feat in spec.features:
         pre_drill_note: Optional[str] = None
@@ -1318,20 +1426,61 @@ def recommend_tooling_for_blueprint(repo: Any, spec: DrawingSpec) -> DrawingTool
                 ins = _pick_best_insert(inserts, iso_g, "TURNING", prefer_codes=["CNGA 120408-HT"], prefer_brand=spec.prefer_brand, repo=repo)
                 rationale = f"Закалённая сталь ({spec.hardness_hrc or 52:g} HRC): CBN-пластина для твёрдого точения насухо."
             elif iso_g == "K":
-                ins = _pick_best_insert(inserts, iso_g, "TURNING", prefer_codes=["SNMG 120412-GH", "WNMG 080408-CTM"], prefer_app="ROUGHING", prefer_brand=spec.prefer_brand, repo=repo)
-                rationale = "Чугун: 8-кромочная SNMG с толстым Al2O3 даёт минимальную цену за кромку."
+                pref_k = ["CNMG 190612-GR", "SNMG 120412-GH"] if is_heavy_impact else ["SNMG 120412-GH", "WNMG 080408-CTM"]
+                ins = _pick_best_insert(inserts, iso_g, "TURNING", prefer_codes=pref_k, prefer_app="ROUGHING", prefer_brand=spec.prefer_brand, repo=repo)
+                rationale = "Чугун: усиленная черновая геометрия (R1.2) с толстым Al2O3."
             elif iso_g == "N":
                 ins = _pick_best_insert(inserts, iso_g, "TURNING", prefer_codes=["CCGT 09T304-AL", "DCMT 11T304-AL"], prefer_brand=spec.prefer_brand, repo=repo)
                 rationale = "Алюминий/цветмет: полированная острая кромка без покрытия исключает нарост."
             elif iso_g == "M":
-                ins = _pick_best_insert(inserts, iso_g, "TURNING", prefer_codes=["WNMG 080412-MR", "CNMG 120404-CF"], prefer_app="ROUGHING", prefer_brand=spec.prefer_brand, repo=repo)
+                pref_m = ["CNMG 190612-GR", "WNMG 080412-MR", "CNMG 120408-CM"] if is_heavy_impact else ["WNMG 080412-MR", "CNMG 120404-CF"]
+                ins = _pick_best_insert(inserts, iso_g, "TURNING", prefer_codes=pref_m, prefer_app="ROUGHING", prefer_brand=spec.prefer_brand, repo=repo)
                 rationale = "Нержавейка: вязкий сплав и усиленная кромка для чернового/получистового съёма."
-            elif spec.stability == "INTERRUPTED":
-                ins = _pick_best_insert(inserts, iso_g, "TURNING", prefer_codes=["WNMG 080412-MR", "CNMG 120412-GH"], prefer_app="ROUGHING", prefer_brand=spec.prefer_brand, repo=repo)
-                rationale = "Ударная/черновая обработка: усиленная кромка R1.2 и 6 кромок WNMG."
+            elif is_heavy_impact or is_dry:
+                ins = _pick_best_insert(
+                    inserts, iso_g, "TURNING",
+                    prefer_codes=["CNMG 190612-GR", "CNMG 120412-GH", "SNMG 120412-GH"],
+                    prefer_app="ROUGHING",
+                    prefer_brand=spec.prefer_brand,
+                    repo=repo,
+                )
+                rationale = "Тяжёлая черновая (корка / удар / без СОЖ): массивная CNMG 190612-GR в вязком сплаве H8250."
             else:
                 ins = _pick_best_insert(inserts, iso_g, "TURNING", prefer_codes=["WNMG 080408-CTM", "CNMG 120408-CM"], prefer_app="MEDIUM", prefer_brand=spec.prefer_brand, repo=repo)
                 rationale = f"Оптимальный баланс съёма и цены за кромку (6 кр.) для материала {spec.material_subgroup}."
+
+        elif feat.kind == "EXTERNAL_FACING":
+            if has_bore_in_spec:
+                if is_heavy_impact or is_dry or (feat.diameter_mm or 100.0) >= 120.0:
+                    ins = _pick_best_insert(
+                        inserts, iso_g, "TURNING",
+                        prefer_codes=["CNMG 190612-GR", "CNMG 120412-GH"],
+                        prefer_app="ROUGHING",
+                        prefer_holder_cat="BORING_BAR",
+                        prefer_brand=spec.prefer_brand,
+                        repo=repo,
+                    )
+                    rationale = "Подрезка торца с коркой/наплывом проходной расточной державкой 95° (совмещается с расточкой)."
+                else:
+                    ins = _pick_best_insert(
+                        inserts, iso_g, "TURNING",
+                        prefer_codes=["CCGT 09T304-AL", "DCMT 11T304-AL"] if iso_g == "N" else ["CCMT", "DCMT"],
+                        prefer_holder_cat="BORING_BAR",
+                        prefer_brand=spec.prefer_brand,
+                        repo=repo,
+                    )
+                    rationale = "Торцевание и расточка единой державкой 95°."
+            else:
+                pref_f = ["CNMG 190612-GR", "CNMG 120412-GH"] if (is_heavy_impact or is_dry) else ["CNMG 120408-CM", "WNMG 080408-CTM"]
+                ins = _pick_best_insert(
+                    inserts, iso_g, "TURNING",
+                    prefer_codes=pref_f,
+                    prefer_app="ROUGHING" if (is_heavy_impact or is_dry) else "MEDIUM",
+                    prefer_holder_cat="TURNING_EXTERNAL",
+                    prefer_brand=spec.prefer_brand,
+                    repo=repo,
+                )
+                rationale = "Токарное торцевание проходным упорным резцом 95°."
 
         elif feat.kind == "EXTERNAL_FINISH":
             if iso_g == "H":
@@ -1348,13 +1497,29 @@ def recommend_tooling_for_blueprint(repo: Any, spec: DrawingSpec) -> DrawingTool
                 rationale = f"Чистовая пластина под требование Ra {feat.ra_um or spec.ra_min_um or 1.6:g} мкм."
 
         elif feat.kind == "INTERNAL_BORE":
-            ins = _pick_best_insert(
-                inserts, iso_g, "TURNING",
-                prefer_codes=["CCGT 09T304-AL", "DCMT 11T304-AL"] if iso_g == "N" else ["CCMT", "DCMT"],
-                prefer_holder_cat="BORING_BAR",
-                repo=repo,
-            )
-            rationale = f"Позитивная 7° пластина для внутреннего растачивания Ø{feat.diameter_mm or 30:g} (низкие радиальные силы)."
+            bore_d = feat.diameter_mm
+            use_heavy_bore = (is_heavy_impact or is_dry) and (bore_d is None or bore_d >= 65.0) and iso_g != "N"
+            if use_heavy_bore:
+                ins = _pick_best_insert(
+                    inserts, iso_g, "TURNING",
+                    prefer_codes=["CNMG 190612-GR", "CNMG 120412-GH"],
+                    prefer_app="ROUGHING",
+                    prefer_holder_cat="BORING_BAR",
+                    prefer_brand=spec.prefer_brand,
+                    repo=repo,
+                )
+                rationale = (
+                    f"Силовое растачивание Ø{bore_d:g} (корка/удар/неравномерный съём): " if bore_d else "Силовое растачивание: "
+                ) + "массивная CNMG 190612-GR (H8250) + жёсткая борштанга 95°."
+            else:
+                ins = _pick_best_insert(
+                    inserts, iso_g, "TURNING",
+                    prefer_codes=["CCGT 09T304-AL", "DCMT 11T304-AL"] if iso_g == "N" else ["CCMT", "DCMT"],
+                    prefer_holder_cat="BORING_BAR",
+                    prefer_brand=spec.prefer_brand,
+                    repo=repo,
+                )
+                rationale = f"Позитивная 7° пластина для внутреннего растачивания Ø{bore_d or 30:g} (низкие радиальные силы)."
 
         elif feat.kind == "GROOVE_PARTING":
             ins = _pick_best_insert(inserts, iso_g, "GROOVING_THREADING", prefer_codes=["MGMN 300-M", "CD200-300M"], prefer_brand=spec.prefer_brand, repo=repo)
@@ -1472,7 +1637,10 @@ def recommend_tooling_for_blueprint(repo: Any, spec: DrawingSpec) -> DrawingTool
         is_solid = ins.get("axial_subtype") in ("SOLID_CARBIDE", "TAP_THREAD_MILL", "REAMER_FINE_BORE")
         rec_qty = _calc_batch_qty(pack_qty, int(ins.get("cutting_edges_count", 2)), spec.batch_qty, feat.count, ins["operation_domain"], is_solid)
 
-        h0 = ins["holders"][0] if ins.get("holders") else None
+        bore_ref_d = feat.diameter_mm if feat.kind == "INTERNAL_BORE" else next(
+            (f.diameter_mm for f in spec.features if f.kind == "INTERNAL_BORE" and f.diameter_mm), None
+        )
+        h0 = _pick_best_holder(ins, feat.kind, bore_diam_mm=bore_ref_d, has_bore_in_spec=has_bore_in_spec)
         h_code = h0["code"] if h0 else None
         h_cat = h0["category"] if h0 else None
         h_price = HOLDER_UPSELL_PRICE_RUB.get(h_cat or "", 5500.0) if h0 else None
@@ -1562,6 +1730,9 @@ def _build_spec_from_cad3d(
     batch_qty: int,
     stability: Literal["STABLE", "INTERRUPTED", "UNSTABLE"],
     include_holders: bool,
+    coolant_mode: Literal["FLOOD", "DRY", "MQL", "HIGH_PRESSURE"] = "FLOOD",
+    has_scale_crust: bool = False,
+    machine_class: Literal["STANDARD_CNC", "VTL_HEAVY", "LIGHT_LATHE"] = "STANDARD_CNC",
 ) -> DrawingSpec:
     combined_meta = f"{cad3d.get('part_name', '')}\n{notes_text or ''}".strip()
     sg, grp, mat_disp, hrc_val = detect_material(combined_meta)
@@ -1650,6 +1821,9 @@ def _build_spec_from_cad3d(
         ra_min_um=ra_min,
         batch_qty=batch_qty,
         stability=stability,
+        coolant_mode=coolant_mode,
+        has_scale_crust=has_scale_crust,
+        machine_class=machine_class,
         include_holders=include_holders,
         features=features,
     )
@@ -1671,14 +1845,16 @@ def analyze_uploaded_drawing(repo: Any, req: DrawingAnalyzeRequest) -> DrawingAn
         step_str = raw_bytes.decode("utf-8", errors="ignore")
         cad3d_summary = parse_step_workpiece(step_str, fname)
         vision_spec = _build_spec_from_cad3d(
-            cad3d_summary, extracted_text, req.batch_qty, req.stability, req.include_holders
+            cad3d_summary, extracted_text, req.batch_qty, req.stability, req.include_holders,
+            coolant_mode=req.coolant_mode, has_scale_crust=req.has_scale_crust, machine_class=req.machine_class,
         )
         method = "STEP_3D_CAD_AFR"
 
     elif ext == "stl" and raw_bytes:
         cad3d_summary = parse_stl_workpiece(raw_bytes, fname)
         vision_spec = _build_spec_from_cad3d(
-            cad3d_summary, extracted_text, req.batch_qty, req.stability, req.include_holders
+            cad3d_summary, extracted_text, req.batch_qty, req.stability, req.include_holders,
+            coolant_mode=req.coolant_mode, has_scale_crust=req.has_scale_crust, machine_class=req.machine_class,
         )
         method = "STL_3D_MESH_AFR"
 
@@ -1724,6 +1900,9 @@ def analyze_uploaded_drawing(repo: Any, req: DrawingAnalyzeRequest) -> DrawingAn
         batch_qty=req.batch_qty,
         stability=req.stability,
         include_holders=req.include_holders,
+        coolant_mode=req.coolant_mode,
+        has_scale_crust=req.has_scale_crust,
+        machine_class=req.machine_class,
     )
     spec.prefer_brand = req.prefer_brand
     plan = recommend_tooling_for_blueprint(repo, spec)
@@ -1733,8 +1912,8 @@ def analyze_uploaded_drawing(repo: Any, req: DrawingAnalyzeRequest) -> DrawingAn
     elif method == "IMAGE_PREVIEW_AND_TT" and not extracted_text:
         plan.warnings.insert(
             0,
-            "Загружено растровое изображение (JPG/PNG), но GEMINI_API_KEY не настроен на сервере Render и не введён в браузере. "
-            "Добавьте GEMINI_API_KEY (AIza... или Vertex AQ....) в Render Environment Variables или впишите размеры с чертежа в поле «Технические требования (ТТ)» ниже.",
+            "Загружено растровое изображение (JPG/PNG), но Vision API не настроен/не распознал чертёж. "
+            "Фиктивный вал Ø60 больше не подставляется: укажите размеры и условия в поле ТТ (например: торец + вн. диаметр Ø218.4, 1512, без СОЖ, корка, удар) или добавьте GEMINI_API_KEY.",
         )
     return DrawingAnalyzeResponse(
         detected_format=ext.upper(),

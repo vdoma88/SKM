@@ -98,8 +98,8 @@ def test_repository_memory_seed_and_cross_references():
     assert repo.mode == "memory_seed"
     meta = repo.get_meta()
     assert len(meta["material_subgroups"]) == 12
-    assert len(repo.list_inserts()) == 63
-    assert len(repo.list_inserts("TURNING")) == 16
+    assert len(repo.list_inserts()) == 64
+    assert len(repo.list_inserts("TURNING")) == 17
     assert len(repo.list_inserts("MILLING")) == 25
     assert len(repo.list_inserts("DRILLING")) == 16
 
@@ -366,7 +366,7 @@ def test_taylor_economics_and_warehouse_csv():
     # Warehouse CSV parsing (sample + Russian headers)
     sample_csv = generate_sample_stock_csv()
     parsed = parse_stock_csv(sample_csv)
-    assert len(parsed) == 63
+    assert len(parsed) == 64
     assert any(i.normalized_code == "CNMG120408CM" and i.qty == 40 for i in parsed)
 
     ru_csv = "Пластина;Сплав;Остаток;Цена;Ячейка\nWNMG 080408;GEN-P25-CVD;15;720,5;B-02\n"
@@ -587,7 +587,7 @@ def test_cnc_gcode_generator_fanuc_and_siemens():
 def test_sales_catalog_search_filters_pricing_and_upsell():
     repo = ToolingRepository(db_url="")
     all_items = build_sales_catalog(repo)
-    assert len(all_items) == 63
+    assert len(all_items) == 64
 
     # Russian alloy/material synonym search ("нержавейка" -> M group, "д16т" -> N group)
     ss_items = build_sales_catalog(repo, q="нержавейка", only_in_stock=True)
@@ -856,8 +856,8 @@ def test_hardtool_2025_catalog_parser_3d_sales_and_blueprint():
     # 2. Sales catalog brand filter & HARDTOOL alloy search
     ht_items = build_sales_catalog(repo, brand="HARDTOOL")
     all_items = build_sales_catalog(repo)
-    assert len(ht_items) == 63
-    assert len(all_items) == 63
+    assert len(ht_items) == 64
+    assert len(all_items) == 64
     assert all(i.brand == "HARDTOOL" and i.in_stock for i in ht_items)
     pms_items = build_sales_catalog(repo, q="H9760PMS")
     assert len(pms_items) >= 6
@@ -871,6 +871,56 @@ def test_hardtool_2025_catalog_parser_3d_sales_and_blueprint():
     assert "CCMT 09T304-XM1" in codes
     assert all(ln.brand == "HARDTOOL" for ln in resp.plan.kit_lines)
     assert "MGMN 300-M" in codes
+
+
+def test_drawing_vtl_1512_scale_impact_dry_and_blank_image():
+    repo = ToolingRepository(db_url="")
+
+    # 1. Unrecognized raster image without Vision key or TT text must NOT hallucinate Ø60 / WNMG
+    blank_resp = analyze_uploaded_drawing(
+        repo,
+        DrawingAnalyzeRequest(
+            filename="detail02.jpg",
+            content_base64=base64.b64encode(b"not-a-real-image").decode("ascii"),
+            notes_text="",
+            batch_qty=20,
+        ),
+    )
+    assert blank_resp.analysis_method == "IMAGE_PREVIEW_AND_TT"
+    assert blank_resp.plan.total_operations == 0
+    assert blank_resp.plan.kit_lines == []
+    assert any("Ø60" in w for w in blank_resp.plan.warnings)
+
+    # 2. VTL 1512, dry cutting, forging scale, impact, facing + internal bore Ø218.4 -> CNMG 190612-GR H8250 + S50U-PCLNR 19
+    tt_1512 = (
+        "Деталь 02, будем делать торец + вн. диаметр Ø218,4 L=155. "
+        "Станок токарно карусельный 1512, без подачи СОЖ. "
+        "После раскатки в кузнице: корка, наплыв, на удар, конус на дыре."
+    )
+    resp = analyze_uploaded_drawing(
+        repo,
+        DrawingAnalyzeRequest(filename="detail02.jpg", notes_text=tt_1512, batch_qty=20, prefer_brand="HARDTOOL"),
+    )
+    spec = resp.plan.spec
+    assert spec.machine_class == "VTL_HEAVY"
+    assert spec.coolant_mode == "DRY"
+    assert spec.has_scale_crust is True
+    assert spec.stability == "INTERRUPTED"
+
+    kinds = [f.kind for f in spec.features]
+    assert "EXTERNAL_FACING" in kinds
+    assert "INTERNAL_BORE" in kinds
+    assert "FACE_MILL" not in kinds
+    assert "EXTERNAL_ROUGH" not in kinds
+
+    codes = [ln.iso_code for ln in resp.plan.kit_lines]
+    holders = [ln.holder_code for ln in resp.plan.kit_lines]
+    assert all(c == "CNMG 190612-GR" for c in codes)
+    assert all(ln.grade_code == "H8250" for ln in resp.plan.kit_lines)
+    assert all(h == "S50U-PCLNR 19" for h in holders)
+    assert "WNMG 080408-CTM" not in codes
+    assert "PWLNR 2525M 08" not in holders
+    assert resp.plan.kit_lines[1].shared_with_step == resp.plan.kit_lines[0].step_no
 
 
 if __name__ == "__main__":

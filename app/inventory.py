@@ -40,6 +40,7 @@ DEFAULT_STOCK_ITEMS: List[Dict[str, Any]] = [
     {'iso_code': 'CCGT 09T304-AL', 'grade_code': 'H040N', 'qty': 40, 'unit_price_rub': 650.0, 'bin_location': 'HT-T14', 'supplier': 'HARDTOOL 2025 · ООО «ТехноИнструмент»'},
     {'iso_code': 'CNGA 120408-HT', 'grade_code': 'H9280PMSH', 'qty': 40, 'unit_price_rub': 2490.0, 'bin_location': 'HT-T15', 'supplier': 'HARDTOOL 2025 · ООО «ТехноИнструмент»'},
     {'iso_code': 'XPGT 110304-CF', 'grade_code': 'H9960MSH', 'qty': 40, 'unit_price_rub': 740.0, 'bin_location': 'HT-T16', 'supplier': 'HARDTOOL 2025 · ООО «ТехноИнструмент»'},
+    {'iso_code': 'CNMG 190612-GR', 'grade_code': 'H8250', 'qty': 20, 'unit_price_rub': 1180.0, 'bin_location': 'HT-T17', 'supplier': 'HARDTOOL 2025 · ООО «ТехноИнструмент»'},
     {'iso_code': 'EDHT 0402ER-CM', 'grade_code': 'H9660PMSH', 'qty': 40, 'unit_price_rub': 620.0, 'bin_location': 'HT-M17', 'supplier': 'HARDTOOL 2025 · ООО «ТехноИнструмент»'},
     {'iso_code': 'EPMT 060308-CM', 'grade_code': 'H9760PMS', 'qty': 40, 'unit_price_rub': 680.0, 'bin_location': 'HT-M18', 'supplier': 'HARDTOOL 2025 · ООО «ТехноИнструмент»'},
     {'iso_code': 'LNMU 0303ZER-CM', 'grade_code': 'H9760PMS', 'qty': 40, 'unit_price_rub': 740.0, 'bin_location': 'HT-M19', 'supplier': 'HARDTOOL 2025 · ООО «ТехноИнструмент»'},
