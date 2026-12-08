@@ -3472,7 +3472,7 @@ async function init() {
   if (isStaticHost) {
     state.apiLive = false;
     badge.classList.add("demo");
-    connText.textContent = "Web Demo · v2.5.0 3D CAD";
+    connText.textContent = "Web Demo · v2.6.0 3D CAD";
   } else {
     try {
       const r = await fetch(`${state.apiBase}/api/health`, { signal: AbortSignal.timeout(15000) });
@@ -3485,11 +3485,11 @@ async function init() {
         const metaRes = await fetch(`${state.apiBase}/api/catalog/meta`);
         if (metaRes.ok) {
           const meta = await metaRes.json();
-          connText.textContent = (meta.storage_mode === "postgres" ? "FastAPI + PostgreSQL" : "FastAPI Live v2.5.0") + vTag;
+          connText.textContent = (meta.storage_mode === "postgres" ? "FastAPI + PostgreSQL" : "FastAPI Live v2.6.0") + vTag;
           if (meta.machines?.length) { FALLBACK_DB.machines = meta.machines; renderMachineSelect(); }
           if (meta.material_subgroups?.length) { FALLBACK_DB.subgroups = meta.material_subgroups; populateSubgroups(); }
         } else {
-          connText.textContent = "FastAPI Live v2.5.0" + vTag;
+          connText.textContent = "FastAPI Live v2.6.0" + vTag;
         }
         try {
           const stRes = await fetch(`${state.apiBase}/api/stock`);
@@ -3504,7 +3504,7 @@ async function init() {
         loadCnc73Categories(true).catch(() => {});
       } else {
         badge.classList.add("demo");
-        connText.textContent = "Web Demo · v2.5.0 3D CAD";
+        connText.textContent = "Web Demo · v2.6.0 3D CAD";
       }
     } catch {
       badge.classList.add("demo");

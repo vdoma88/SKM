@@ -1,4 +1,4 @@
-const CACHE_NAME = "skm-studio-v2.5.2";
+const CACHE_NAME = "skm-studio-v2.6.0";
 const CORE_ASSETS = [
   "./",
   "./index.html",

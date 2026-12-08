@@ -19,7 +19,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from app.cnc73_sync import DEFAULT_DB_PATH, run_sync
+from app.cnc73_sync import DEFAULT_DB_PATH, export_snapshot, run_sync
 from app.inventory import DEFAULT_STOCK_ITEMS
 
 QUICK_CATEGORIES = [
@@ -61,6 +61,11 @@ def main() -> int:
         default=str(DEFAULT_DB_PATH),
         help=f"Output SQLite file path (default: {DEFAULT_DB_PATH})",
     )
+    parser.add_argument(
+        "--export-snapshot",
+        action="store_true",
+        help="Also export a compact data/cnc73_snapshot.json.gz for git/Render deployment",
+    )
     args = parser.parse_args()
 
     cats = None
@@ -96,6 +101,9 @@ def main() -> int:
     print(f"HARDTOOL matched    : {summary['matched_hardtool']} / {len(DEFAULT_STOCK_ITEMS)}")
     print(f"Duration            : {summary['duration_sec']}s")
     print(f"Database path       : {args.db}")
+    if args.export_snapshot:
+        snap_path = export_snapshot(db_path=Path(args.db))
+        print(f"Snapshot exported   : {snap_path}")
     return 0
 
 

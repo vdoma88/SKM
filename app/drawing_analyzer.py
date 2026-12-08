@@ -868,7 +868,7 @@ def _build_openai_attempts(provider: str, clean_key: str) -> Tuple[str, List[Tup
         "Content-Type": "application/json",
         "Accept": "application/json",
         "Authorization": f"Bearer {clean_key}",
-        "User-Agent": "SKM-Tooling-Selector/2.5.0",
+        "User-Agent": "SKM-Tooling-Selector/2.6.0",
     }
 
     if provider == "groq_free":

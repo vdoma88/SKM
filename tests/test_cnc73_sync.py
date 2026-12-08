@@ -4,6 +4,8 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from app.cnc73_sync import (
+    ensure_db_hydrated,
+    export_snapshot,
     find_best_cnc73_tool,
     list_categories,
     match_hardtool_stock,
@@ -667,3 +669,31 @@ def test_repository_new_holders_present():
     t15_codes = {h["code"] for h in by_id["ht-t15"]["holders"]}
     assert "SCLCR 2020K 09" in t14_codes
     assert "S40T-PCLNR 12" in t15_codes
+
+
+def test_snapshot_export_and_cold_hydration(tmp_path: Path):
+    src_db = tmp_path / "src.sqlite"
+    snap = tmp_path / "snap.json.gz"
+    cold_db = tmp_path / "cold.sqlite"
+
+    cats = parse_categories_html(SAMPLE_CATALOG_HTML)
+    upsert_categories(cats, db_path=src_db)
+    items, _ = parse_listing_page_html(
+        SAMPLE_LISTING_HTML,
+        category_slug="plastiny-tverdosplavnye-4708",
+        category_name="Пластины твердосплавные",
+    )
+    upsert_products(items, db_path=src_db)
+    refresh_category_counts_and_meta(matched_hardtool=6, db_path=src_db)
+
+    out_snap = export_snapshot(db_path=src_db, snapshot_path=snap)
+    assert out_snap.exists() and out_snap.stat().st_size > 0
+
+    cnt = ensure_db_hydrated(db_path=cold_db, snapshot_path=snap)
+    assert cnt == 2
+    meta = list_categories(db_path=cold_db)
+    assert meta["total_products"] == 2
+    assert meta["matched_hardtool"] == 6
+    res = search_products(q="CCGT0301005L", db_path=cold_db)
+    assert res["total"] == 1
+    assert res["items"][0]["sku"] == "CCGT0301005L-XF-HR1135"

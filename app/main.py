@@ -41,6 +41,7 @@ from app.sales import (
 )
 from app.cnc73_sync import (
     CNC73SyncManager,
+    ensure_db_hydrated as cnc73_ensure_db_hydrated,
     get_product_detail as cnc73_get_product_detail,
     list_categories as cnc73_list_categories,
     search_products as cnc73_search_products,
@@ -48,7 +49,7 @@ from app.cnc73_sync import (
 
 app = FastAPI(
     title="SKM · ISO Tooling Selector API",
-    version="2.5.0",
+    version="2.6.0",
     description=(
         "Vendor-agnostic indexable insert selector with ISO 1832 parser, Kienzle physics, "
         "Taylor tool-life economics, shop-floor warehouse stock, 3D STL/STEP geometry, "
@@ -63,6 +64,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+cnc73_ensure_db_hydrated()
 repo = ToolingRepository()
 cnc73_sync_manager = CNC73SyncManager()
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
@@ -159,7 +161,7 @@ if STATIC_DIR.exists():
 def _serve_static(filename: str, media_type: str):
     p = STATIC_DIR / filename
     if p.exists():
-        return FileResponse(p, media_type=media_type)
+        return FileResponse(p, media_type=media_type, headers={"Cache-Control": "no-cache, must-revalidate"})
     raise HTTPException(status_code=404, detail=f"{filename} not found")
 
 
@@ -167,7 +169,7 @@ def _serve_static(filename: str, media_type: str):
 def serve_gui():
     index_path = STATIC_DIR / "index.html"
     if index_path.exists():
-        return FileResponse(index_path)
+        return FileResponse(index_path, headers={"Cache-Control": "no-cache, must-revalidate"})
     return {"status": "ok", "docs": "/docs"}
 
 
@@ -213,10 +215,12 @@ def serve_sw():
 @app.get("/api/health")
 def health():
     raw_key = resolve_vision_api_key()
+    cnc73_meta = cnc73_list_categories()
     return {
         "status": "ok",
-        "version": "2.5.0",
+        "version": "2.6.0",
         "storage_mode": repo.mode,
+        "cnc73_products": cnc73_meta.get("total_products", 0),
         "vision_configured": bool(raw_key),
         "vision_provider": detect_vision_provider(raw_key),
     }

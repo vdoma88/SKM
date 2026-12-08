@@ -9,6 +9,7 @@ using only Python standard library modules.
 from __future__ import annotations
 
 import concurrent.futures
+import contextlib
 import gzip
 import html as html_lib
 import json
@@ -27,7 +28,9 @@ logger = logging.getLogger(__name__)
 
 BASE_URL = "https://cnc73.ru"
 DEFAULT_DB_PATH = Path(__file__).resolve().parent.parent / "data" / "cnc73_catalog.sqlite"
+DEFAULT_SNAPSHOT_PATH = Path(__file__).resolve().parent.parent / "data" / "cnc73_snapshot.json.gz"
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+_HYDRATE_LOCK = threading.Lock()
 
 
 def normalize_code(value: str) -> str:
@@ -560,6 +563,164 @@ def refresh_category_counts_and_meta(
             )
         conn.commit()
     return total
+
+
+def export_snapshot(
+    db_path: Optional[Path] = None,
+    snapshot_path: Optional[Path] = None,
+) -> Path:
+    """Exports categories, products and sync_meta from SQLite into a compact .json.gz snapshot."""
+    src = Path(db_path or DEFAULT_DB_PATH)
+    dst = Path(snapshot_path or DEFAULT_SNAPSHOT_PATH)
+    if not src.exists():
+        raise FileNotFoundError(f"SQLite DB not found: {src}")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    with contextlib.closing(_connect(src)) as conn:
+        cats = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT slug, name, url, image_url, expected_count, synced_count, updated_at FROM categories"
+            ).fetchall()
+        ]
+        prods = [
+            dict(r)
+            for r in conn.execute(
+                """
+                SELECT external_id, sku, normalized_sku, name, category_slug, category_name,
+                       subcategory_name, price_rub, stock_qty, in_stock, availability_text,
+                       url, image_url, updated_at
+                FROM products
+                """
+            ).fetchall()
+        ]
+        meta = {r["key"]: r["value"] for r in conn.execute("SELECT key, value FROM sync_meta").fetchall()}
+
+    payload = json.dumps(
+        {"categories": cats, "products": prods, "meta": meta},
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    with gzip.open(dst, "wb", compresslevel=9) as gz:
+        gz.write(payload)
+    return dst
+
+
+def ensure_db_hydrated(
+    db_path: Optional[Path] = None,
+    snapshot_path: Optional[Path] = None,
+) -> int:
+    """
+    Ensures SQLite catalog is populated. On fresh deployments (e.g. Render ephemeral disk),
+    hydrates data/cnc73_catalog.sqlite from data/cnc73_snapshot.json.gz in <2 seconds.
+    """
+    target = Path(db_path or DEFAULT_DB_PATH)
+    snap = Path(snapshot_path or DEFAULT_SNAPSHOT_PATH)
+
+    with _HYDRATE_LOCK:
+        if target.exists():
+            try:
+                init_db(target)
+                with contextlib.closing(_connect(target)) as conn:
+                    row = conn.execute("SELECT COUNT(*) AS cnt FROM products").fetchone()
+                    cnt = int(row["cnt"]) if row else 0
+                    if cnt > 0:
+                        return cnt
+            except sqlite3.Error:
+                pass
+
+        if not snap.exists():
+            return 0
+
+        t0 = time.time()
+        with gzip.open(snap, "rb") as gz:
+            data = json.loads(gz.read().decode("utf-8"))
+
+        cats = data.get("categories") or []
+        prods = data.get("products") or []
+        meta = data.get("meta") or {}
+
+        fts_ok = init_db(target)
+        with contextlib.closing(_connect(target)) as conn:
+            use_fts = fts_ok and _has_fts(conn)
+            conn.executemany(
+                """
+                INSERT INTO categories (slug, name, url, image_url, expected_count, synced_count, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(slug) DO UPDATE SET
+                    name = excluded.name,
+                    url = excluded.url,
+                    image_url = excluded.image_url,
+                    expected_count = excluded.expected_count,
+                    synced_count = excluded.synced_count,
+                    updated_at = excluded.updated_at
+                """,
+                [
+                    (
+                        c["slug"],
+                        c["name"],
+                        c["url"],
+                        c.get("image_url", ""),
+                        int(c.get("expected_count", 0)),
+                        int(c.get("synced_count", 0)),
+                        c.get("updated_at", ""),
+                    )
+                    for c in cats
+                ],
+            )
+            conn.executemany(
+                """
+                INSERT INTO products (
+                    external_id, sku, normalized_sku, name, category_slug, category_name,
+                    subcategory_name, price_rub, stock_qty, in_stock, availability_text,
+                    url, image_url, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(external_id) DO NOTHING
+                """,
+                [
+                    (
+                        str(p["external_id"]),
+                        p.get("sku", ""),
+                        p.get("normalized_sku") or normalize_code(p.get("sku", "")),
+                        p["name"],
+                        p["category_slug"],
+                        p["category_name"],
+                        p.get("subcategory_name", ""),
+                        p.get("price_rub"),
+                        int(p.get("stock_qty", 0)),
+                        int(p.get("in_stock", 0)),
+                        p.get("availability_text", ""),
+                        p["url"],
+                        p.get("image_url", ""),
+                        p.get("updated_at", ""),
+                    )
+                    for p in prods
+                ],
+            )
+            if use_fts and prods:
+                conn.execute("DELETE FROM products_fts")
+                conn.executemany(
+                    "INSERT INTO products_fts (external_id, name, sku, category_name, subcategory_name) VALUES (?, ?, ?, ?, ?)",
+                    [
+                        (
+                            str(p["external_id"]),
+                            p["name"],
+                            p.get("sku", ""),
+                            p["category_name"],
+                            p.get("subcategory_name", ""),
+                        )
+                        for p in prods
+                    ],
+                )
+            for k, v in meta.items():
+                conn.execute(
+                    "INSERT INTO sync_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    (str(k), str(v)),
+                )
+            conn.commit()
+            row = conn.execute("SELECT COUNT(*) AS cnt FROM products").fetchone()
+            cnt = int(row["cnt"]) if row else 0
+        logger.info("Hydrated %s cnc73.ru products from %s in %.2fs", cnt, snap.name, time.time() - t0)
+        return cnt
 
 
 # -----------------------------------------------------------------------------
