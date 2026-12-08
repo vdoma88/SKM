@@ -392,15 +392,15 @@ def test_find_best_cnc73_tool_all_kinds(tmp_path: Path):
         },
         {
             "external_id": "t-npt12",
-            "sku": "NPT-1/2-HSS",
-            "name": "Метчик конический NPT 1/2",
-            "category_slug": "metchiki-plashki-zenkovki-5291",
-            "category_name": "Метчики",
-            "subcategory_name": "Метчики дюймовые",
-            "price_rub": 2400.0,
-            "stock_qty": 3,
+            "sku": "16IR-14NPT-HS5125",
+            "name": "16IR-14NPT-HS5125 Пластина резьбовая NPT (Дюймовая коническая трубная резьба)",
+            "category_slug": "plastiny-tverdosplavnye-4708",
+            "category_name": "Пластины твердосплавные",
+            "subcategory_name": "NPT",
+            "price_rub": 362.0,
+            "stock_qty": 10,
             "in_stock": 1,
-            "availability_text": "В наличии: 3",
+            "availability_text": "В наличии: 10",
             "url": "https://cnc73.ru/t-npt12/",
             "image_url": "",
         },
@@ -493,6 +493,34 @@ def test_find_best_cnc73_tool_all_kinds(tmp_path: Path):
             "image_url": "",
         },
         {
+            "external_id": "m-turn-al-trap",
+            "sku": "TCGT090202-AL-K10",
+            "name": "TCGT090202-AL-K10 Пластина токарная по алюминию",
+            "category_slug": "plastiny-tverdosplavnye-4708",
+            "category_name": "Пластины твердосплавные",
+            "subcategory_name": "TCGT",
+            "price_rub": 112.0,
+            "stock_qty": 100,
+            "in_stock": 1,
+            "availability_text": "В наличии: 100",
+            "url": "https://cnc73.ru/catalog/plastiny-tverdosplavnye-4708/plastiny-tokarnye-4731/tcgt/m-turn-al-trap/",
+            "image_url": "",
+        },
+        {
+            "external_id": "m-sh-al",
+            "sku": "APGT1604PDFR-G2-HRK10",
+            "name": "APGT1604PDFR-G2-HRK10 Пластина фрезерная (MetalCraft)",
+            "category_slug": "plastiny-tverdosplavnye-4708",
+            "category_name": "Пластины твердосплавные",
+            "subcategory_name": "APGT",
+            "price_rub": 471.0,
+            "stock_qty": 20,
+            "in_stock": 1,
+            "availability_text": "В наличии: 20",
+            "url": "https://cnc73.ru/catalog/plastiny-tverdosplavnye-4708/plastiny-frezernye-4808/apgt/m-sh-al/",
+            "image_url": "",
+        },
+        {
             "external_id": "m-fc",
             "sku": "AF01.12A27.080.06",
             "name": "AF01.12A27.080.06 Фреза торцевая насадная со сменными пластинами",
@@ -536,6 +564,7 @@ def test_find_best_cnc73_tool_all_kinds(tmp_path: Path):
 
     # Milling
     assert find_best_cnc73_tool("SHOULDER_POCKET", db_path=db_path)["external_id"] == "m-sh"
+    assert find_best_cnc73_tool("SHOULDER_POCKET", iso_group="N", db_path=db_path)["external_id"] == "m-sh-al"
     assert find_best_cnc73_tool("FACE_MILL", diameter_mm=80.0, db_path=db_path)["external_id"] == "m-fc"
 
 

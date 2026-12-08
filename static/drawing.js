@@ -2029,6 +2029,37 @@
     showToast(`Добавлено: ${ln.iso_code} (${qty} шт)`);
   }
 
+  function addCnc73KitLineToCart(stepNo) {
+    const ln = drawingState.plan && drawingState.plan.kit_lines.find((x) => x.step_no === stepNo);
+    if (!ln || !(ln.cnc73_sku || ln.cnc73_name)) return;
+    const code = ln.cnc73_sku || ln.cnc73_name;
+    const price = ln.cnc73_price_rub != null ? Number(ln.cnc73_price_rub) : 0;
+    const stockQty = Math.max(0, Number(ln.cnc73_stock_qty) || 0);
+    const qty = ln.recommended_qty > 0 ? ln.recommended_qty : (ln.pack_qty || 1);
+    const cartId = `cnc73-kit-${code}`;
+    const existing = getAppState().orderCart.find((c) => c.item_type === "INSERT" && c.insert_id === cartId);
+    if (existing) {
+      existing.qty += qty;
+      existing.unit_price_rub = price;
+      existing.stock_qty = stockQty;
+    } else {
+      getAppState().orderCart.push({
+        line_id: `ln-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        item_type: "INSERT",
+        insert_id: cartId,
+        code,
+        description: `${ln.cnc73_name || code} · Оп.${ln.step_no} ${ln.operation_title} (cnc73.ru)`,
+        qty,
+        pack_qty: ln.pack_qty || 1,
+        unit_price_rub: price,
+        stock_qty: stockQty,
+      });
+    }
+    persistOrderCart();
+    renderOrderCart();
+    showToast(`Добавлено с cnc73.ru: ${code} (${qty} шт)`);
+  }
+
   // ---------------------------------------------------------------------------
   // 8. Render Complete Drawing-to-Tooling Workspace
   // ---------------------------------------------------------------------------
@@ -2180,6 +2211,7 @@
               ${ln.cnc73_sku ? `<span style="font-family:var(--mono);color:var(--muted);">арт. ${escHtml(ln.cnc73_sku)}</span>` : ""}
               <span style="font-weight:700;color:var(--text);">${c73Price}</span>
               <span style="color:var(--muted);">· ${c73Stock}</span>
+              <button class="upsell-btn" style="margin-left:auto;" onclick="addCnc73KitLineToCart(${ln.step_no})">+ В заказ (cnc73)</button>
             </div>`
           : "";
 
@@ -2278,6 +2310,7 @@
   global.runVisionOnCurrentImage = runVisionOnCurrentImage;
   global.addBlueprintKitToCart = addBlueprintKitToCart;
   global.addSingleKitLineToCart = addSingleKitLineToCart;
+  global.addCnc73KitLineToCart = addCnc73KitLineToCart;
   global.renderDrawingWorkspace = renderDrawingWorkspace;
   global.loadDemo3DWorkpiece = loadDemo3DWorkpiece;
   global.downloadCurrentDemoStep = downloadCurrentDemoStep;

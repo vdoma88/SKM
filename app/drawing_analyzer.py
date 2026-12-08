@@ -1893,7 +1893,7 @@ def recommend_tooling_for_blueprint(repo: Any, spec: DrawingSpec) -> DrawingTool
         cnc73_price_rub: Optional[float] = None
         cnc73_stock_qty: Optional[int] = None
         cnc73_url: Optional[str] = None
-        if feat.kind in ("HOLE_DRILL", "THREAD_INTERNAL", "THREAD_EXTERNAL", "HOLE_PRECISION", "GROOVE_PARTING", "SHOULDER_POCKET"):
+        if feat.kind in ("HOLE_DRILL", "THREAD_INTERNAL", "THREAD_EXTERNAL", "HOLE_PRECISION", "GROOVE_PARTING", "SHOULDER_POCKET", "FACE_MILL"):
             try:
                 c73 = find_best_cnc73_tool(
                     kind=feat.kind,

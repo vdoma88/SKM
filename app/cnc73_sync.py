@@ -1097,7 +1097,7 @@ def find_best_cnc73_tool(
 
     cat_map = {
         "HOLE_DRILL": ("sverla-tverdosplavnye-5047", "sverla-hss-korpusnye-ruzheynye-5020"),
-        "THREAD_INTERNAL": ("metchiki-plashki-zenkovki-5291", "frezy-monolitnye-5129"),
+        "THREAD_INTERNAL": ("metchiki-plashki-zenkovki-5291", "frezy-monolitnye-5129", "plastiny-tverdosplavnye-4708"),
         "THREAD_EXTERNAL": ("plastiny-tverdosplavnye-4708",),
         "HOLE_PRECISION": ("metchiki-plashki-zenkovki-5291",),
         "GROOVE_PARTING": ("plastiny-tverdosplavnye-4708",),
@@ -1191,13 +1191,47 @@ def find_best_cnc73_tool(
         if not thread_code or not thread_code.strip():
             return None
         parsed = _parse_thread_query(thread_code)
+        pipe_tpi_map = {
+            ("NPT", "1/8"): ("27",),
+            ("NPT", "1/4"): ("18",),
+            ("NPT", "3/8"): ("18",),
+            ("NPT", "1/2"): ("14",),
+            ("NPT", "3/4"): ("14",),
+            ("NPT", "1"): ("11.5", "115", "11,5"),
+            ("G", "1/8"): ("28",),
+            ("G", "1/4"): ("19",),
+            ("G", "3/8"): ("19",),
+            ("G", "1/2"): ("14",),
+            ("G", "3/4"): ("14",),
+            ("G", "1"): ("11",),
+        }
+        fam = parsed.get("family")
+        pipe_tpis = pipe_tpi_map.get((fam, parsed.get("frac", "")), ())
         cands = []
         for r in rows:
             nl = (r["name"] or "").lower()
             sl = (r["subcategory_name"] or "").lower()
-            if r["category_slug"] == "frezy-monolitnye-5129":
+            sku_u = (r["sku"] or "").upper()
+            cat_slug = r["category_slug"]
+            if cat_slug == "frezy-monolitnye-5129":
                 if "резьб" not in nl and "резьб" not in sl:
                     continue
+            elif cat_slug == "plastiny-tverdosplavnye-4708":
+                if "резьб" not in nl and "резьб" not in sl:
+                    continue
+                if not ("IR" in sku_u[:8] or "16IR" in sku_u or "11IR" in sku_u or "внутрен" in nl):
+                    continue
+                if fam == "NPT":
+                    if "NPT" not in sku_u and "NPT" not in nl.upper():
+                        continue
+                    if pipe_tpis and any(re.search(rf"(?<![0-9.]){re.escape(t)}NPT", sku_u) for t in pipe_tpis):
+                        cands.append(r)
+                        continue
+                elif fam == "G":
+                    is_55 = any(tok in f"{sku_u} {nl.upper()}" for tok in ("55", "W55", "G55", "BSPT", "AG55"))
+                    if is_55 and pipe_tpis and any(re.search(rf"(?<![0-9]){re.escape(t)}(?:W|BSPT|G)", sku_u) for t in pipe_tpis):
+                        cands.append(r)
+                        continue
             else:
                 if "плашк" in nl or "плашк" in sl:
                     continue
@@ -1220,8 +1254,13 @@ def find_best_cnc73_tool(
             nl = (r["name"] or "").lower()
             sl = (r["subcategory_name"] or "").lower()
             sku_u = (r["sku"] or "").upper()
-            is_mill = r["category_slug"] == "frezy-monolitnye-5129"
-            mill_pen = (0 if is_mill else 1) if prefer_mill else (0 if not is_mill else 1)
+            cat_slug = r["category_slug"]
+            if cat_slug == "plastiny-tverdosplavnye-4708":
+                mill_pen = 2  # prefer axial taps/thread mills over indexable IR inserts when both exist
+            elif cat_slug == "frezy-monolitnye-5129":
+                mill_pen = 0 if prefer_mill else 1
+            else:
+                mill_pen = 1 if prefer_mill else 0
             nut_pen = 1 if ("гаечн" in nl or "гаечн" in sl or sku_u.startswith("SNT-")) else 0
 
             # Hole type preference for taps
@@ -1329,13 +1368,17 @@ def find_best_cnc73_tool(
         for r in rows:
             nl = (r["name"] or "").lower()
             sl = (r["subcategory_name"] or "").lower()
-            if any(bad in nl or bad in sl for bad in ("резьб", "фасоч", "дисков")):
+            url_l = (r.get("url") or "").lower()
+            if any(bad in nl or bad in sl for bad in ("резьб", "фасоч", "дисков", "токарн", "отрез", "канавоч", "сверл")):
                 continue
+            if r["category_slug"] == "plastiny-tverdosplavnye-4708":
+                if "фрез" not in nl and "plastiny-frezernye" not in url_l:
+                    continue
             filtered.append(r)
         if not filtered:
             return None
 
-        shoulder_tokens = ("APMT", "APKT", "LNHX", "WNMU", "BAP", "EMP", "R390", "PE01", "PE09")
+        shoulder_tokens = ("APMT", "APKT", "APGT", "LNHX", "WNMU", "BAP", "EMP", "R390", "PE01", "PE09")
         face_tokens = ("KM12", "PF0", "RF0", "AF0", "MFH", "PE11", "PE13", "EXN", "SEKT", "SEHT", "ONMU", "RPMT", "SNHT", "XNMX", "HNGX")
 
         def _mill_key(r: Dict[str, Any]) -> Tuple[int, int, int, int, int, float]:
@@ -1360,7 +1403,8 @@ def find_best_cnc73_tool(
                 cat_pen = 0 if cat == "frezy-so-smennymi-plastinami-5077" else (1 if cat == "plastiny-tverdosplavnye-4708" else 2)
 
             if iso_u == "N":
-                mat_pen = 0 if ("AL" in sku_u or "алюм" in nl) else 1
+                is_al = any(t in sku_u for t in ("AL", "K10", "HRK10", "DLC")) or "алюм" in nl
+                mat_pen = 0 if is_al else 1
             else:
                 mat_pen = 1 if ("-AL-" in sku_u or "по алюминию" in nl) else 0
 

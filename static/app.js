@@ -1793,6 +1793,9 @@ function buildSalesItemsClient() {
       in_stock: stockQty > 0,
       bin_location: st ? (st.bin_location || "") : "",
       cnc73_url: st ? (st.cnc73_url || null) : null,
+      cnc73_match_kind: st ? (st.cnc73_match_kind || null) : null,
+      cnc73_analog_sku: st ? (st.cnc73_analog_sku || null) : null,
+      cnc73_analog_price_rub: st ? (st.cnc73_analog_price_rub ?? null) : null,
       image_url: st ? (st.image_url || null) : null,
       unit_price_rub: unitPrice,
       pack_qty: packQty,
@@ -1986,7 +1989,7 @@ function renderSalesCatalog() {
           <div style="display:flex;gap:4px;flex-wrap:wrap;">
             ${item.analogs.length ? `<button class="link-subtle" onclick="toggleAnalogsDrawer('${item.insert_id}')">⇄ Аналоги (${item.analogs.length})</button>` : ""}
             <button class="link-subtle" onclick="setSalesPocket('${item.seat_pocket_signature}')">⊞ В это гнездо</button>
-            ${item.cnc73_url ? `<a class="link-subtle" href="${item.cnc73_url}" target="_blank" rel="noopener">cnc73.ru ↗</a>` : ""}
+            ${item.cnc73_url ? `<a class="link-subtle" href="${item.cnc73_url}" target="_blank" rel="noopener">${item.cnc73_match_kind === "iso_analog" && item.cnc73_analog_sku ? `Аналог cnc73.ru: ${item.cnc73_analog_sku}${item.cnc73_analog_price_rub ? ` (${Math.round(item.cnc73_analog_price_rub).toLocaleString("ru-RU")} ₽)` : ""} ↗` : "cnc73.ru ↗"}</a>` : ""}
           </div>
           <button class="link-subtle" onclick="sendInsertToTechnologist('${item.insert_id}')">⚙ Расчёт технологу →</button>
         </div>
