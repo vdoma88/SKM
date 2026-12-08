@@ -44,6 +44,14 @@ const state = {
   viewerCoatingOverride: null,
   chartBounds: { fMin: 0.05, fMax: 0.5, apMin: 0, apMax: 5 },
   visionConfigured: false,
+  cnc73Categories: [],
+  cnc73Category: "ALL",
+  cnc73Page: 1,
+  cnc73Total: 0,
+  cnc73Items: [],
+  cnc73LastSyncAt: null,
+  cnc73MatchedHardtool: 0,
+  cnc73SyncTimer: null,
 };
 window.state = state;
 
@@ -851,6 +859,7 @@ function switchTab(tabId) {
   else if (tabId === "stock") renderStockTab();
   else if (tabId === "threadlab") { runThreadLab(); runHoleFinishLab(); if (!state.lastGCodeReq) sendSelectedCandidateToGCode(); }
   else if (tabId === "sales") { renderSalesCatalog(); renderOrderCart(); }
+  else if (tabId === "cnc73") { initCnc73Tab(); }
   else if (tabId === "drawing") { if (typeof renderDrawingWorkspace === "function") renderDrawingWorkspace(); if (typeof renderDrw3DModel === "function") setTimeout(renderDrw3DModel, 40); }
 }
 
@@ -1783,6 +1792,8 @@ function buildSalesItemsClient() {
       stock_qty: stockQty,
       in_stock: stockQty > 0,
       bin_location: st ? (st.bin_location || "") : "",
+      cnc73_url: st ? (st.cnc73_url || null) : null,
+      image_url: st ? (st.image_url || null) : null,
       unit_price_rub: unitPrice,
       pack_qty: packQty,
       pack_price_rub: Math.round(unitPrice * packQty),
@@ -1975,6 +1986,7 @@ function renderSalesCatalog() {
           <div style="display:flex;gap:4px;flex-wrap:wrap;">
             ${item.analogs.length ? `<button class="link-subtle" onclick="toggleAnalogsDrawer('${item.insert_id}')">⇄ Аналоги (${item.analogs.length})</button>` : ""}
             <button class="link-subtle" onclick="setSalesPocket('${item.seat_pocket_signature}')">⊞ В это гнездо</button>
+            ${item.cnc73_url ? `<a class="link-subtle" href="${item.cnc73_url}" target="_blank" rel="noopener">cnc73.ru ↗</a>` : ""}
           </div>
           <button class="link-subtle" onclick="sendInsertToTechnologist('${item.insert_id}')">⚙ Расчёт технологу →</button>
         </div>
@@ -3062,6 +3074,359 @@ function renderSavedAssemblies() {
 }
 
 // ============================================================================
+// cnc73.ru Full Catalog Tab, Lazy Specs Modal, Cart Bridge & Live Sync
+// ============================================================================
+let cnc73SearchTimer = null;
+
+function escHtml(s) {
+  return String(s ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function initCnc73Tab() {
+  const grid = document.getElementById("cnc73CatalogGrid");
+  if (!state.apiLive) {
+    const sum = document.getElementById("cnc73SummaryStat");
+    if (sum) sum.textContent = "Требуется локальный сервер FastAPI для работы с базой 23 000+ товаров cnc73.ru";
+    if (grid) {
+      grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">
+        Полный каталог <b>cnc73.ru</b> хранится в локальной базе SQLite.<br>
+        Запустите сервер <code>uvicorn app.main:app --port 8000</code> и откройте приложение по <code>http://localhost:8000</code>.
+      </div>`;
+    }
+    return;
+  }
+  loadCnc73Categories(false).then(() => loadCnc73Products(state.cnc73Page || 1));
+  pollCnc73SyncStatus(true);
+}
+
+async function loadCnc73Categories(badgeOnly = false) {
+  if (!state.apiLive) return;
+  try {
+    const r = await fetch(`${state.apiBase}/api/cnc73/categories`);
+    if (!r.ok) return;
+    const data = await r.json();
+    state.cnc73Categories = data.categories || [];
+    state.cnc73Total = data.total_products || 0;
+    state.cnc73LastSyncAt = data.last_sync_at || null;
+    state.cnc73MatchedHardtool = data.matched_hardtool || 0;
+
+    const badge = document.getElementById("cnc73CountBadge");
+    if (badge) badge.textContent = state.cnc73Total.toLocaleString("ru-RU");
+    if (badgeOnly) return;
+
+    const sumEl = document.getElementById("cnc73SummaryStat");
+    if (sumEl) {
+      const ts = state.cnc73LastSyncAt ? new Date(state.cnc73LastSyncAt).toLocaleString("ru-RU") : "ещё не запускалась";
+      sumEl.textContent = `В базе: ${state.cnc73Total.toLocaleString("ru-RU")} товаров (${(data.in_stock_products || 0).toLocaleString("ru-RU")} в наличии) · Обновлено: ${ts}`;
+    }
+
+    const pills = document.getElementById("cnc73CategoryPills");
+    if (pills) {
+      pills.innerHTML = [
+        `<button class="op-pill ${state.cnc73Category === "ALL" ? "active" : ""}" onclick="selectCnc73Category('ALL')">Все категории (${state.cnc73Total.toLocaleString("ru-RU")})</button>`,
+        ...state.cnc73Categories.map((c) => {
+          const cnt = c.synced_count || c.expected_count || 0;
+          return `<button class="op-pill ${state.cnc73Category === c.slug ? "active" : ""}" onclick="selectCnc73Category('${c.slug}')">${escHtml(c.name)} (${cnt.toLocaleString("ru-RU")})</button>`;
+        }),
+      ].join("");
+    }
+
+    const syncSel = document.getElementById("cnc73SyncCatSelect");
+    if (syncSel && syncSel.options.length <= 1 && state.cnc73Categories.length) {
+      for (const c of state.cnc73Categories) {
+        const opt = document.createElement("option");
+        opt.value = c.slug;
+        opt.textContent = `${c.name} (${c.expected_count || c.synced_count || 0})`;
+        syncSel.appendChild(opt);
+      }
+    }
+  } catch {}
+}
+
+function selectCnc73Category(slug) {
+  state.cnc73Category = slug || "ALL";
+  loadCnc73Categories(false);
+  loadCnc73Products(1);
+}
+
+function onCnc73SearchInput() {
+  clearTimeout(cnc73SearchTimer);
+  cnc73SearchTimer = setTimeout(() => loadCnc73Products(1), 240);
+}
+
+function resetCnc73Filters() {
+  const qEl = document.getElementById("cnc73SearchInput");
+  if (qEl) qEl.value = "";
+  const stEl = document.getElementById("cnc73OnlyInStock");
+  if (stEl) stEl.checked = false;
+  const sortEl = document.getElementById("cnc73SortSelect");
+  if (sortEl) sortEl.value = "relevance";
+  state.cnc73Category = "ALL";
+  loadCnc73Categories(false);
+  loadCnc73Products(1);
+}
+
+async function loadCnc73Products(page = 1) {
+  if (!state.apiLive) return;
+  const grid = document.getElementById("cnc73CatalogGrid");
+  const pagEl = document.getElementById("cnc73Pagination");
+  const infoEl = document.getElementById("cnc73PageInfo");
+  if (!grid) return;
+
+  state.cnc73Page = Math.max(1, page);
+  const q = (document.getElementById("cnc73SearchInput")?.value || "").trim();
+  const inStock = !!document.getElementById("cnc73OnlyInStock")?.checked;
+  const sort = document.getElementById("cnc73SortSelect")?.value || "relevance";
+
+  const params = new URLSearchParams({
+    q,
+    category: state.cnc73Category || "ALL",
+    in_stock: String(inStock),
+    sort,
+    page: String(state.cnc73Page),
+    page_size: "24",
+  });
+
+  grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">Загрузка товаров cnc73.ru...</div>`;
+  try {
+    const r = await fetch(`${state.apiBase}/api/cnc73/products?${params.toString()}`);
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const data = await r.json();
+    state.cnc73Items = data.items || [];
+
+    if (infoEl) {
+      infoEl.textContent = `Найдено: ${(data.total || 0).toLocaleString("ru-RU")} поз. · стр. ${data.page || 1} из ${Math.max(1, data.pages || 1)}`;
+    }
+
+    if (!state.cnc73Items.length) {
+      grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">
+        ${state.cnc73Total === 0
+          ? `Каталог cnc73.ru ещё не синхронизирован. Нажмите <b>«🔄 Обновить с cnc73.ru»</b> вверху.`
+          : `Ничего не найдено по вашему запросу. <button class="v-btn accent" style="margin-left:8px;" onclick="resetCnc73Filters()">Сбросить фильтры</button>`}
+      </div>`;
+      if (pagEl) pagEl.innerHTML = "";
+      return;
+    }
+
+    grid.innerHTML = state.cnc73Items.map((item) => {
+      const priceStr = item.price_rub && item.price_rub > 0
+        ? `${Math.round(item.price_rub).toLocaleString("ru-RU")} ₽`
+        : "По запросу";
+      const stockBadge = item.in_stock
+        ? `<span class="stock-badge">🟢 ${escHtml(item.availability_text || `В наличии: ${item.stock_qty}`)}</span>`
+        : `<span class="stock-badge out">🟡 ${escHtml(item.availability_text || "Под заказ")}</span>`;
+      const thumbHtml = item.image_url
+        ? `<img class="cnc73-thumb" src="${escHtml(item.image_url)}" alt="${escHtml(item.name)}" loading="lazy" onerror="this.style.display='none'" />`
+        : `<div class="cnc73-thumb-empty">⚙</div>`;
+
+      return `
+        <article class="cnc73-card">
+          <div class="cnc73-card-top">
+            ${thumbHtml}
+            <div style="flex:1;min-width:0;">
+              <div class="cnc73-title">${escHtml(item.name)}</div>
+              <div style="font-size:11.5px;color:var(--muted);margin-top:3px;">${escHtml(item.subcategory_name || item.category_name)}</div>
+            </div>
+          </div>
+
+          <div class="cnc73-meta">
+            ${item.sku ? `<span class="tag primary">Арт.: ${escHtml(item.sku)}</span>` : ""}
+            <span class="tag">${escHtml(item.category_name)}</span>
+            ${stockBadge}
+          </div>
+
+          <div class="cnc73-price-row">
+            <div class="price-main" style="font-size:16px;">${priceStr}</div>
+            <a class="link-subtle" href="${escHtml(item.url)}" target="_blank" rel="noopener">↗ cnc73.ru</a>
+          </div>
+
+          <div class="cnc73-actions">
+            <button class="v-btn" style="flex:1;" onclick="openCnc73Detail('${escHtml(item.external_id)}')">📋 Характеристики</button>
+            <button class="buy-btn" style="flex:1;" onclick="addCnc73ToCart('${escHtml(item.external_id)}')">🛒 + В заказ</button>
+          </div>
+        </article>`;
+    }).join("");
+
+    if (pagEl) {
+      const cur = data.page || 1;
+      const totPages = data.pages || 1;
+      if (totPages <= 1) {
+        pagEl.innerHTML = "";
+      } else {
+        const btns = [];
+        btns.push(`<button class="v-btn" ${cur <= 1 ? "disabled" : ""} onclick="loadCnc73Products(${cur - 1})">← Назад</button>`);
+        const startP = Math.max(1, cur - 2);
+        const endP = Math.min(totPages, cur + 2);
+        if (startP > 1) btns.push(`<button class="v-btn" onclick="loadCnc73Products(1)">1</button>`);
+        if (startP > 2) btns.push(`<span style="color:var(--muted);">…</span>`);
+        for (let p = startP; p <= endP; p++) {
+          btns.push(`<button class="v-btn ${p === cur ? "accent" : ""}" onclick="loadCnc73Products(${p})">${p}</button>`);
+        }
+        if (endP < totPages - 1) btns.push(`<span style="color:var(--muted);">…</span>`);
+        if (endP < totPages) btns.push(`<button class="v-btn" onclick="loadCnc73Products(${totPages})">${totPages}</button>`);
+        btns.push(`<button class="v-btn" ${cur >= totPages ? "disabled" : ""} onclick="loadCnc73Products(${cur + 1})">Вперёд →</button>`);
+        pagEl.innerHTML = btns.join("");
+      }
+    }
+  } catch (err) {
+    grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">Ошибка загрузки каталога cnc73.ru: ${escHtml(err.message)}</div>`;
+  }
+}
+
+async function openCnc73Detail(externalId) {
+  const modal = document.getElementById("cnc73DetailModal");
+  const titleEl = document.getElementById("cnc73ModalTitle");
+  const bodyEl = document.getElementById("cnc73ModalBody");
+  if (!modal || !bodyEl) return;
+  titleEl.textContent = "Загрузка характеристик...";
+  bodyEl.innerHTML = `<div class="empty-state" style="padding:20px;">Запрос характеристик с cnc73.ru...</div>`;
+  modal.classList.add("open");
+
+  try {
+    const r = await fetch(`${state.apiBase}/api/cnc73/products/${encodeURIComponent(externalId)}`);
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const d = await r.json();
+    titleEl.textContent = d.name || "Карточка товара";
+    const specsEntries = Object.entries(d.specs || {});
+    const priceStr = d.price_rub && d.price_rub > 0 ? `${Math.round(d.price_rub).toLocaleString("ru-RU")} ₽` : "По запросу";
+    const imgHtml = d.image_url ? `<img src="${escHtml(d.image_url)}" alt="${escHtml(d.name)}" style="max-width:120px;max-height:120px;object-fit:contain;background:#fff;border-radius:8px;padding:6px;border:1px solid var(--border);" />` : "";
+
+    bodyEl.innerHTML = `
+      <div style="display:flex;gap:14px;align-items:flex-start;flex-wrap:wrap;margin-bottom:12px;">
+        ${imgHtml}
+        <div style="flex:1;min-width:220px;">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
+            ${d.sku ? `<span class="tag primary">Арт.: ${escHtml(d.sku)}</span>` : ""}
+            <span class="tag">${escHtml(d.category_name)}</span>
+            <span class="stock-badge ${d.in_stock ? "" : "out"}">${escHtml(d.availability_text || (d.in_stock ? "В наличии" : "Под заказ"))}</span>
+          </div>
+          <div style="font-size:20px;font-weight:900;color:var(--text);margin-bottom:8px;">${priceStr}</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="icon-btn primary" onclick="addCnc73ToCart('${escHtml(d.external_id)}', true);closeCnc73DetailModal();">🛒 Добавить в заказ</button>
+            <a class="v-btn" href="${escHtml(d.url)}" target="_blank" rel="noopener">Открыть на cnc73.ru ↗</a>
+          </div>
+        </div>
+      </div>
+      ${d.description ? `<div style="font-size:12.5px;color:var(--text-soft);margin-bottom:10px;line-height:1.45;">${escHtml(d.description)}</div>` : ""}
+      ${specsEntries.length ? `
+        <div style="font-weight:800;font-size:12px;text-transform:uppercase;color:var(--muted);">Технические характеристики</div>
+        <table class="cnc73-specs-table">
+          <tbody>
+            ${specsEntries.map(([k, v]) => `<tr><td>${escHtml(k)}</td><td>${escHtml(v)}</td></tr>`).join("")}
+          </tbody>
+        </table>` : `<div style="font-size:12px;color:var(--muted);">Дополнительные характеристики не указаны на странице товара.</div>`}
+    `;
+  } catch (err) {
+    bodyEl.innerHTML = `<div class="empty-state">Не удалось загрузить характеристики: ${escHtml(err.message)}</div>`;
+  }
+}
+
+function closeCnc73DetailModal() {
+  document.getElementById("cnc73DetailModal")?.classList.remove("open");
+}
+
+async function addCnc73ToCart(externalId, fetchIfMissing = false) {
+  let item = state.cnc73Items.find((x) => String(x.external_id) === String(externalId));
+  if (!item && fetchIfMissing && state.apiLive) {
+    try {
+      const r = await fetch(`${state.apiBase}/api/cnc73/products/${encodeURIComponent(externalId)}`);
+      if (r.ok) item = await r.json();
+    } catch {}
+  }
+  if (!item) return;
+
+  const code = item.sku || `CNC73-${item.external_id}`;
+  const price = item.price_rub && item.price_rub > 0 ? Number(item.price_rub) : 0;
+  const stockQty = item.in_stock ? Math.max(1, Number(item.stock_qty) || 1) : 0;
+  const existing = state.orderCart.find((l) => l.item_type === "INSERT" && l.insert_id === `cnc73-${item.external_id}`);
+  if (existing) {
+    existing.qty += 1;
+    existing.unit_price_rub = price;
+    existing.stock_qty = stockQty;
+  } else {
+    state.orderCart.push({
+      line_id: `ln-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      item_type: "INSERT",
+      insert_id: `cnc73-${item.external_id}`,
+      code,
+      description: `${item.name} (${item.category_name})`,
+      qty: 1,
+      pack_qty: 1,
+      unit_price_rub: price,
+      stock_qty: stockQty,
+    });
+  }
+  persistOrderCart();
+  renderOrderCart();
+  showToast(`Добавлено в заказ: ${code}`);
+}
+
+async function triggerCnc73Sync() {
+  if (!state.apiLive) { showToast("Синхронизация доступна при запущенном FastAPI сервере."); return; }
+  const sel = document.getElementById("cnc73SyncCatSelect")?.value || "ALL";
+  const body = sel === "ALL" ? {} : { categories: [sel] };
+  try {
+    const r = await fetch(`${state.apiBase}/api/cnc73/sync`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    showToast("Синхронизация с cnc73.ru запущена...");
+    pollCnc73SyncStatus(false);
+  } catch (err) {
+    showToast(`Ошибка запуска синхронизации: ${err.message}`);
+  }
+}
+
+async function pollCnc73SyncStatus(onlyIfRunning = false) {
+  if (!state.apiLive) return;
+  try {
+    const r = await fetch(`${state.apiBase}/api/cnc73/sync/status`);
+    if (!r.ok) return;
+    const st = await r.json();
+    const bar = document.getElementById("cnc73SyncStatus");
+    const btn = document.getElementById("btnCnc73Sync");
+    if (btn) btn.disabled = !!st.running;
+
+    if (st.running) {
+      if (bar) {
+        bar.style.display = "flex";
+        bar.innerHTML = `<span>⏳ Синхронизация: <b>${escHtml(st.current_category || st.phase)}</b> (${st.categories_done}/${st.categories_total} кат. · ${st.pages_done} стр.)</span><b>${(st.items_synced || 0).toLocaleString("ru-RU")} поз.</b>`;
+      }
+      clearTimeout(state.cnc73SyncTimer);
+      state.cnc73SyncTimer = setTimeout(() => pollCnc73SyncStatus(false), 1800);
+    } else if (!onlyIfRunning) {
+      if (st.error) {
+        if (bar) {
+          bar.style.display = "flex";
+          bar.innerHTML = `<span style="color:var(--red);">⚠ Ошибка синхронизации: ${escHtml(st.error)}</span>`;
+        }
+      } else if (st.phase === "done") {
+        if (bar) {
+          bar.style.display = "flex";
+          bar.innerHTML = `<span>✅ Синхронизация завершена · Совпадений HARDTOOL: <b>${st.matched_hardtool || 0}</b></span><span>Обновлено: ${(st.items_synced || 0).toLocaleString("ru-RU")} поз.</span>`;
+        }
+        try {
+          const stRes = await fetch(`${state.apiBase}/api/stock`);
+          if (stRes.ok) {
+            state.stockItems = await stRes.json();
+            updateBadges();
+            renderSalesCatalog();
+          }
+        } catch {}
+        await loadCnc73Categories(false);
+        await loadCnc73Products(1);
+      }
+    }
+  } catch {}
+}
+
+// ============================================================================
 // Bootstrap & PWA Service Worker Registration
 // ============================================================================
 async function init() {
@@ -3123,6 +3488,17 @@ async function init() {
         } else {
           connText.textContent = "FastAPI Live v2.5.0" + vTag;
         }
+        try {
+          const stRes = await fetch(`${state.apiBase}/api/stock`);
+          if (stRes.ok) {
+            const liveStock = await stRes.json();
+            if (Array.isArray(liveStock) && liveStock.length) {
+              state.stockItems = liveStock;
+              updateBadges();
+            }
+          }
+        } catch {}
+        loadCnc73Categories(true).catch(() => {});
       } else {
         badge.classList.add("demo");
         connText.textContent = "Web Demo · v2.5.0 3D CAD";

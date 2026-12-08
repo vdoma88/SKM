@@ -39,6 +39,12 @@ from app.sales import (
     OrderQuoteRequest, OrderQuoteResponse, SalesCatalogItem,
     build_commercial_quote, build_sales_catalog,
 )
+from app.cnc73_sync import (
+    CNC73SyncManager,
+    get_product_detail as cnc73_get_product_detail,
+    list_categories as cnc73_list_categories,
+    search_products as cnc73_search_products,
+)
 
 app = FastAPI(
     title="SKM · ISO Tooling Selector API",
@@ -58,6 +64,7 @@ app.add_middleware(
 )
 
 repo = ToolingRepository()
+cnc73_sync_manager = CNC73SyncManager()
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 
 
@@ -633,3 +640,64 @@ def api_drawing_demo_step(demo_id: str):
         media_type="application/step",
         headers={"Content-Disposition": f'attachment; filename="{fname}"'},
     )
+
+
+# -----------------------------------------------------------------------------
+# cnc73.ru Catalog & Live Sync Endpoints
+# -----------------------------------------------------------------------------
+
+class CNC73SyncRequest(BaseModel):
+    categories: Optional[List[str]] = None
+    max_pages_per_category: Optional[int] = Field(None, ge=1, le=500)
+
+
+@app.get("/api/cnc73/categories")
+def api_cnc73_categories():
+    return cnc73_list_categories()
+
+
+@app.get("/api/cnc73/products")
+def api_cnc73_products(
+    q: str = Query("", description="Поиск по названию, артикулу или категории"),
+    category: Optional[str] = Query(None, description="Slug категории или ALL"),
+    in_stock: bool = Query(False),
+    min_price: Optional[float] = Query(None, ge=0),
+    max_price: Optional[float] = Query(None, ge=0),
+    sort: Literal["relevance", "price_asc", "price_desc", "stock_desc", "name_asc"] = Query("relevance"),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(24, ge=1, le=100),
+):
+    return cnc73_search_products(
+        q=q,
+        category=category,
+        in_stock=in_stock,
+        min_price=min_price,
+        max_price=max_price,
+        sort=sort,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@app.get("/api/cnc73/products/{external_id}")
+def api_cnc73_product_detail(external_id: str):
+    item = cnc73_get_product_detail(external_id, fetch_specs_if_missing=True)
+    if not item:
+        raise HTTPException(status_code=404, detail="Товар cnc73.ru не найден")
+    return item
+
+
+@app.post("/api/cnc73/sync")
+def api_cnc73_sync(payload: Optional[CNC73SyncRequest] = Body(default=None)):
+    req = payload or CNC73SyncRequest()
+    return cnc73_sync_manager.start_sync(
+        categories=req.categories,
+        max_pages_per_category=req.max_pages_per_category,
+        repo_stock_items=repo.list_stock(),
+        on_complete=lambda: repo.apply_cnc73_stock_overlay(),
+    )
+
+
+@app.get("/api/cnc73/sync/status")
+def api_cnc73_sync_status():
+    return cnc73_sync_manager.get_status()

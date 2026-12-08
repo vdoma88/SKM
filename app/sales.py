@@ -91,6 +91,8 @@ class SalesCatalogItem(BaseModel):
     lead_time_label: str
     bin_location: str = ""
     supplier: str = ""
+    cnc73_url: Optional[str] = None
+    image_url: Optional[str] = None
     holder_code: Optional[str] = None
     holder_category: Optional[str] = None
     holder_upsell_price_rub: Optional[float] = None
@@ -336,6 +338,8 @@ def build_sales_catalog(
                 lead_time_label="Отгрузка сегодня" if stock_qty > 0 else "Срок поставки 3–5 дн.",
                 bin_location=st["bin_location"] if st else "",
                 supplier=st["supplier"] if st else "",
+                cnc73_url=st.get("cnc73_url") if st else None,
+                image_url=st.get("image_url") if st else None,
                 holder_code=h_code,
                 holder_category=h_cat,
                 holder_upsell_price_rub=h_price,

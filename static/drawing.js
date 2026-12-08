@@ -395,8 +395,15 @@
     const raVals = [...low.matchAll(/ra\s*[=:]?\s*(\d+(?:[.,]\d+)?)/gi)].map((x) => parseFloat(x[1].replace(",", ".")));
     const raMin = raVals.length ? Math.min(...raVals) : null;
 
-    const hasTurningKw = /(вал|втулк|точен|токар|шкив|палец|ось|фланец|проточ|канавк|отрезк|расточ)/i.test(low);
+    const hasTurningKw = /(вал|втулк|точен|токар|шкив|палец|ось|фланец|проточ|канавк|отрезк|расточ|карусель|1512|1516|вн\.?\s*диаметр|внутр\.?\s*диаметр|внутренний диаметр|кольц)/i.test(low);
     const hasMillingKw = /(корпус|плит|кронштейн|фрезер|карман|уступ|лыск|паз|плоскост|крышк)/i.test(lowNoTm);
+
+    const phraseBounds = (startIdx, endIdx) => {
+      const leftSep = Math.max(full.lastIndexOf(",", startIdx), full.lastIndexOf(";", startIdx), full.lastIndexOf("\n", startIdx));
+      const rightCands = [full.indexOf(",", endIdx), full.indexOf(";", endIdx), full.indexOf("\n", endIdx)].filter((idx) => idx >= 0);
+      const rightSep = rightCands.length ? Math.min(...rightCands) : full.length;
+      return [full.slice(leftSep + 1, startIdx).toLowerCase(), full.slice(leftSep + 1, rightSep).toLowerCase()];
+    };
 
     const threadMap = Object.fromEntries((FALLBACK_DB.threads || []).map((t) => [t.code.toUpperCase(), t]));
     const seenThr = new Set();
@@ -419,9 +426,10 @@
         code = `NPT ${m[8]}`;
         major = (threadMap[code.toUpperCase()] && threadMap[code.toUpperCase()].major_mm) || 21.3;
       }
-      const ctx = full.slice(Math.max(0, m.index - 28), Math.min(full.length, m.index + m[0].length + 28)).toLowerCase();
-      let isExt = /(наруж|на валу|резцом|цапф|шпильк)/i.test(ctx);
-      if (!isExt && hasTurningKw && !/(отв|внутр|глух|сквоз)/i.test(ctx) && major >= 18 && cnt === 1) isExt = true;
+      const [thrLeft, thrPhrase] = phraseBounds(m.index, m.index + m[0].length);
+      const ctx = thrPhrase;
+      let isExt = /(наруж|на валу|резцом|цапф|шпильк)/i.test(thrLeft) || /(на валу|резцом|цапф|шпильк)/i.test(thrPhrase);
+      if (!isExt && hasTurningKw && !/(отв|внутр|вн\.|глух|сквоз)/i.test(ctx) && major >= 18 && cnt === 1) isExt = true;
       const key = `${isExt ? "EXT" : "INT"}:${code.toUpperCase()}`;
       if (seenThr.has(key)) continue;
       seenThr.add(key);
@@ -429,6 +437,9 @@
       const holeType = ctx.includes("сквоз") ? "THROUGH" : "BLIND";
       const dm = ctx.match(/(?:глуб\.?|l=|h=)\s*(\d+(?:[.,]\d+)?)/i);
       const tDepth = dm ? parseFloat(dm[1].replace(",", ".")) : +(major * 1.8).toFixed(1);
+      const extNote = code.toUpperCase().startsWith("G")
+        ? "Токарное резьбонарезание 55° BSPP"
+        : "Токарное резьбонарезание 60° (резьбовая пластина)";
 
       features.push({
         id: nextId(),
@@ -442,7 +453,7 @@
         tolerance: null,
         ra_um: null,
         hole_type: holeType,
-        notes: isExt ? "Токарное резьбонарезание 60°" : "Сверление под резьбу + метчик / резьбофреза",
+        notes: isExt ? extNote : "Сверление под резьбу + метчик / резьбофреза",
         source: "AUTO",
       });
     }
@@ -476,7 +487,7 @@
     }
 
     // Grooves / Parting
-    const grvM = low.match(/(?:канавк\S*|проточк\S*|отрезк\S*)(?:\s*(?:шир\.?|b=|w=)?\s*(\d+(?:[.,]\d+)?))?/i);
+    const grvM = low.match(/(?:канавк\S*|проточк\S*|отрезк\S*)(?:\s*(?:шир(?:ин\S*)?\.?|b=|w=)?\s*(\d+(?:[.,]\d+)?))?/i);
     if (grvM) {
       const gw = grvM[1] ? parseFloat(grvM[1].replace(",", ".")) : 3.0;
       features.push({
@@ -499,34 +510,25 @@
     // Standard holes & outer diameters from text
     const seenHoles = new Set();
     const outerDiams = [];
-    const holeRx = /(?:(\d+)\s*(?:отв\.?|шт\.?|x|х)\s*)?(?:отв\.?\s*)?(?:ø|Ø|ф|Ф)\s*(\d{1,3}(?:[.,]\d+)?)(?:\s*(?:глуб\.?|l=|h=)\s*(\d{1,3}(?:[.,]\d+)?))?/gi;
+    const holeRx = /(?:(\d+)\s*(?:отв\.?|шт\.?|x|х)\s*)?(?:отв\.?\s*)?(ø|Ø|ф|Ф)\s*(\d{1,3}(?:[.,]\d+)?)(?:\s*(?:глуб\.?|l=|h=)\s*(\d{1,3}(?:[.,]\d+)?))?/gi;
     while ((m = holeRx.exec(full)) !== null) {
       const cnt = m[1] ? parseInt(m[1], 10) : 1;
-      const d = parseFloat(m[2].replace(",", "."));
-      const dep = m[3] ? parseFloat(m[3].replace(",", ".")) : null;
-      const afterD = full.slice(m.index + m[0].length, m.index + m[0].length + 8).toLowerCase();
+      const sym = m[2];
+      const symIdx = m.index + m[0].indexOf(sym);
+      if ((sym === "ф" || sym === "Ф") && symIdx > 0 && /[А-Яа-яЁёA-Za-z]/.test(full[symIdx - 1])) continue;
+      const d = parseFloat(m[3].replace(",", "."));
+      const dep = m[4] ? parseFloat(m[4].replace(",", ".")) : null;
       if (/\b(?:H7|H8|H6|IT6|Н7|Н8|Н6)\b/.test(full.slice(m.index + m[0].length, m.index + m[0].length + 8))) continue;
-      const ctx = full.slice(Math.max(0, m.index - 20), Math.min(full.length, m.index + m[0].length + 24)).toLowerCase();
-      if (/(отв|сверл|глуб|сквоз)/i.test(ctx) || cnt >= 2) {
-        if (d >= 1.5 && d <= 55 && !seenHoles.has(d)) {
-          seenHoles.add(d);
-          features.push({
-            id: nextId(),
-            kind: "HOLE_DRILL",
-            title: `Сверление отверстия Ø${d}${cnt > 1 ? ` (${cnt} отв.)` : ""}`,
-            diameter_mm: d,
-            length_or_depth_mm: dep || +(d * 3).toFixed(1),
-            width_mm: null,
-            count: cnt,
-            thread_code: null,
-            tolerance: null,
-            ra_um: null,
-            hole_type: ctx.includes("сквоз") ? "THROUGH" : "BLIND",
-            notes: "Осевое сверление",
-            source: "AUTO",
-          });
-        }
-      } else if (/(внутр|расточ)/i.test(ctx)) {
+      const [leftCtx, phraseCtx] = phraseBounds(m.index, m.index + m[0].length);
+      const outerKws = ["наруж", "вал", "проточ"];
+      const boreKws = ["внутр", "вн.", "вн ", "расточ", "дыр"];
+      const lastOuterPos = Math.max(...outerKws.map((w) => leftCtx.lastIndexOf(w)));
+      const lastBoreLeftPos = Math.max(...boreKws.map((w) => leftCtx.lastIndexOf(w)));
+      const hasBorePhrase = boreKws.some((w) => phraseCtx.includes(w));
+
+      if (lastOuterPos >= 0 && lastOuterPos > lastBoreLeftPos) {
+        if (d >= 12) outerDiams.push(d);
+      } else if (hasBorePhrase && !leftCtx.includes("сверл") && cnt === 1) {
         features.push({
           id: nextId(),
           kind: "INTERNAL_BORE",
@@ -542,6 +544,25 @@
           notes: "Расточная державка",
           source: "AUTO",
         });
+      } else if (/(отв|сверл|глуб|сквоз)/i.test(phraseCtx) || cnt >= 2) {
+        if (d >= 1.5 && d <= 55 && !seenHoles.has(d)) {
+          seenHoles.add(d);
+          features.push({
+            id: nextId(),
+            kind: "HOLE_DRILL",
+            title: `Сверление отверстия Ø${d}${cnt > 1 ? ` (${cnt} отв.)` : ""}`,
+            diameter_mm: d,
+            length_or_depth_mm: dep || +(d * 3).toFixed(1),
+            width_mm: null,
+            count: cnt,
+            thread_code: null,
+            tolerance: null,
+            ra_um: null,
+            hole_type: phraseCtx.includes("сквоз") ? "THROUGH" : "BLIND",
+            notes: "Осевое сверление",
+            source: "AUTO",
+          });
+        }
       } else if (d >= 12) {
         outerDiams.push(d);
       }
@@ -577,7 +598,47 @@
     const lenM = low.match(/(?:длина|l\s*=|дл\.?)\s*(\d{2,4})/i);
     const envL = lenM ? parseFloat(lenM[1]) : (dxfSummary && dxfSummary.bbox_w_mm ? dxfSummary.bbox_w_mm : null);
 
-    if (hasTurningKw || (outerDiams.length && !hasMillingKw)) {
+    const hasInternalHint = /(вн\.?\s*диаметр|внут\.?\s*диаметр|внутренний диаметр|внутр\.?\s*диаметр|расточ|конус на дыр)/i.test(low);
+    if (hasInternalHint && !features.some((f) => f.kind === "INTERNAL_BORE")) {
+      features.push({
+        id: nextId(),
+        kind: "INTERNAL_BORE",
+        title: "Растачивание внутреннего диаметра",
+        diameter_mm: null,
+        length_or_depth_mm: envL,
+        width_mm: null,
+        count: 1,
+        thread_code: null,
+        tolerance: null,
+        ra_um: null,
+        hole_type: "BLIND",
+        notes: "Уточните внутренний диаметр и глубину по чертежу",
+        source: "AUTO",
+      });
+    }
+
+    const hasFacingKw = /(торец|торцев|торцов)/i.test(low);
+    if (hasFacingKw && (hasTurningKw || !hasMillingKw)) {
+      features.unshift({
+        id: nextId(),
+        kind: "EXTERNAL_FACING",
+        title: "Подрезка торца (токарная)",
+        diameter_mm: envD,
+        length_or_depth_mm: envL,
+        width_mm: null,
+        count: 1,
+        thread_code: null,
+        tolerance: null,
+        ra_um: null,
+        hole_type: "BLIND",
+        notes: "Торцевание на токарном / карусельном станке",
+        source: "AUTO",
+      });
+    }
+
+    const hasExplicitOdKw = /(наруж|вал|проточ)/i.test(low);
+    const hasOtherTurn = features.some((f) => ["INTERNAL_BORE", "EXTERNAL_FACING", "GROOVE_PARTING", "THREAD_EXTERNAL"].includes(f.kind));
+    if ((outerDiams.length && (hasTurningKw || !hasMillingKw)) || hasExplicitOdKw || (hasTurningKw && !hasOtherTurn)) {
       const dT = envD || 60;
       features.unshift({
         id: nextId(),
@@ -707,12 +768,13 @@
   }
 
   function pickBestInsertClient(opts) {
-    let pool = FALLBACK_DB.inserts.filter((i) => i.operation_domain === opts.domain);
+    const baseInserts = opts.poolOverride || FALLBACK_DB.inserts;
+    let pool = baseInserts.filter((i) => i.operation_domain === opts.domain);
     if (opts.axialSubtype) {
       const subPool = pool.filter((i) => i.axial_subtype === opts.axialSubtype);
       if (subPool.length) pool = subPool;
     }
-    if (!pool.length) pool = FALLBACK_DB.inserts;
+    if (!pool.length) pool = baseInserts;
 
     let best = pool[0], bestKey = [-99999, -99999];
     for (const ins of pool) {
@@ -765,12 +827,46 @@
     return Math.max(1, Math.ceil(neededInserts / Math.max(packQty || 1, 1))) * packQty;
   }
 
+  function pickBestHolderClient(ins, featKind, boreDiamMm, hasBoreInSpec) {
+    const holders = (ins && ins.holders) || [];
+    if (!holders.length) return null;
+    const wantBoring = featKind === "INTERNAL_BORE" || (featKind === "EXTERNAL_FACING" && hasBoreInSpec);
+    if (wantBoring) {
+      const bars = holders.filter((h) => h.category === "BORING_BAR");
+      if (bars.length) {
+        if (boreDiamMm != null) {
+          const fitting = bars.filter((h) => Number(h.min_bore_diameter_mm || 0) <= boreDiamMm);
+          if (fitting.length) {
+            return fitting.reduce((a, b) => (Number(a.min_bore_diameter_mm || 0) >= Number(b.min_bore_diameter_mm || 0) ? a : b));
+          }
+        }
+        return bars.reduce((a, b) => (Number(a.min_bore_diameter_mm || 0) >= Number(b.min_bore_diameter_mm || 0) ? a : b));
+      }
+    } else if (featKind === "SHOULDER_POCKET") {
+      const sm = holders.find((h) => h.category === "SHOULDER_MILL");
+      if (sm) return sm;
+    } else if (featKind === "FACE_MILL") {
+      const fm = holders.find((h) => h.category === "FACE_MILL");
+      if (fm) return fm;
+    } else {
+      const ext = holders.find((h) => h.category === "TURNING_EXTERNAL");
+      if (ext) return ext;
+      if (featKind === "EXTERNAL_ROUGH" || featKind === "EXTERNAL_FINISH" || (featKind === "EXTERNAL_FACING" && !hasBoreInSpec)) {
+        const nonBar = holders.find((h) => h.category !== "BORING_BAR");
+        if (nonBar) return nonBar;
+      }
+    }
+    return holders[0];
+  }
+
   function recommendToolingForBlueprintClient(spec) {
     const isoG = spec.iso_group || "P";
     const sgObj = FALLBACK_DB.subgroups.find((s) => s.code === spec.material_subgroup) || FALLBACK_DB.subgroups[0];
     const kitLines = [];
     const warnings = [];
     const threadMap = Object.fromEntries((FALLBACK_DB.threads || []).map((t) => [t.code.toUpperCase(), t]));
+    const hasBoreInSpec = (spec.features || []).some((f) => f.kind === "INTERNAL_BORE");
+    const hasShoulderPocketInSpec = (spec.features || []).some((f) => f.kind === "SHOULDER_POCKET");
     let stepNo = 10;
 
     for (const feat of (spec.features || [])) {
@@ -778,52 +874,85 @@
 
       if (feat.kind === "EXTERNAL_ROUGH") {
         if (isoG === "H") {
-          ins = pickBestInsertClient({ isoGroup: isoG, preferBrand: spec.prefer_brand || "HARDTOOL", domain: "TURNING", preferCodes: ["CNGA 120408-HT"] });
+          ins = pickBestInsertClient({ isoGroup: isoG, preferBrand: spec.prefer_brand || "HARDTOOL", domain: "TURNING", preferCodes: ["CNGA 120408-HT"], preferHolderCat: "TURNING_EXTERNAL" });
           rationale = `Закалённая сталь (${spec.hardness_hrc || 52} HRC): CBN-пластина для твёрдого точения насухо.`;
         } else if (isoG === "K") {
-          ins = pickBestInsertClient({ isoGroup: isoG, preferBrand: spec.prefer_brand || "HARDTOOL", domain: "TURNING", preferCodes: ["SNMG 120412-GH", "WNMG 080408-CTM"], preferApp: "ROUGHING" });
+          ins = pickBestInsertClient({ isoGroup: isoG, preferBrand: spec.prefer_brand || "HARDTOOL", domain: "TURNING", preferCodes: ["SNMG 120412-GH", "WNMG 080408-CTM"], preferApp: "ROUGHING", preferHolderCat: "TURNING_EXTERNAL" });
           rationale = "Чугун: 8-кромочная SNMG с толстым Al2O3 — минимальная цена кромки.";
         } else if (isoG === "N") {
-          ins = pickBestInsertClient({ isoGroup: isoG, preferBrand: spec.prefer_brand || "HARDTOOL", domain: "TURNING", preferCodes: ["CCGT 09T304-AL", "DCMT 11T304-AL"] });
+          ins = pickBestInsertClient({ isoGroup: isoG, preferBrand: spec.prefer_brand || "HARDTOOL", domain: "TURNING", preferCodes: ["DCMT 11T304-AL", "CCGT 09T304-AL"], preferHolderCat: "TURNING_EXTERNAL" });
           rationale = "Алюминий/цветмет: полированная острая кромка без покрытия.";
         } else if (isoG === "M") {
-          ins = pickBestInsertClient({ isoGroup: isoG, preferBrand: spec.prefer_brand || "HARDTOOL", domain: "TURNING", preferCodes: ["WNMG 080412-MR", "CNMG 120404-CF"], preferApp: "ROUGHING" });
+          ins = pickBestInsertClient({ isoGroup: isoG, preferBrand: spec.prefer_brand || "HARDTOOL", domain: "TURNING", preferCodes: ["WNMG 080412-MR", "CNMG 120404-CF"], preferApp: "ROUGHING", preferHolderCat: "TURNING_EXTERNAL" });
           rationale = "Нержавейка: вязкий сплав и усиленная кромка против наклёпа.";
         } else if (spec.stability === "INTERRUPTED") {
-          ins = pickBestInsertClient({ isoGroup: isoG, preferBrand: spec.prefer_brand || "HARDTOOL", domain: "TURNING", preferCodes: ["WNMG 080412-MR", "CNMG 120412-GH"], preferApp: "ROUGHING" });
+          ins = pickBestInsertClient({ isoGroup: isoG, preferBrand: spec.prefer_brand || "HARDTOOL", domain: "TURNING", preferCodes: ["WNMG 080412-MR", "CNMG 120412-GH"], preferApp: "ROUGHING", preferHolderCat: "TURNING_EXTERNAL" });
           rationale = "Прерывистое/ударное резание: усиленный радиус R1.2 и 6 кромок.";
         } else {
-          ins = pickBestInsertClient({ isoGroup: isoG, preferBrand: spec.prefer_brand || "HARDTOOL", domain: "TURNING", preferCodes: ["WNMG 080408-CTM", "CNMG 120408-CM"], preferApp: "MEDIUM" });
+          ins = pickBestInsertClient({ isoGroup: isoG, preferBrand: spec.prefer_brand || "HARDTOOL", domain: "TURNING", preferCodes: ["WNMG 080408-CTM", "CNMG 120408-CM"], preferApp: "MEDIUM", preferHolderCat: "TURNING_EXTERNAL" });
           rationale = `Оптимальный съём и экономика (6 кр.) для ${spec.material_subgroup}.`;
+        }
+      } else if (feat.kind === "EXTERNAL_FACING") {
+        if (hasBoreInSpec) {
+          ins = pickBestInsertClient({
+            isoGroup: isoG,
+            preferBrand: spec.prefer_brand || "HARDTOOL",
+            domain: "TURNING",
+            preferCodes: isoG === "H" ? ["CNGA 120408-HT"] : (isoG === "N" ? ["CCGT 09T304-AL", "DCMT 11T304-AL"] : ["CCMT", "DCMT"]),
+            preferHolderCat: "BORING_BAR",
+          });
+          rationale = "Торцевание и расточка единой державкой 95°.";
+        } else {
+          ins = pickBestInsertClient({
+            isoGroup: isoG,
+            preferBrand: spec.prefer_brand || "HARDTOOL",
+            domain: "TURNING",
+            preferCodes: isoG === "H" ? ["CNGA 120408-HT"] : ["CNMG 120408-CM", "WNMG 080408-CTM"],
+            preferHolderCat: "TURNING_EXTERNAL",
+          });
+          rationale = "Токарное торцевание проходным упорным резцом 95°.";
         }
       } else if (feat.kind === "EXTERNAL_FINISH") {
         if (isoG === "H") {
-          ins = pickBestInsertClient({ isoGroup: isoG, preferBrand: spec.prefer_brand || "HARDTOOL", domain: "TURNING", preferCodes: ["CNGA 120408-HT"] });
+          ins = pickBestInsertClient({ isoGroup: isoG, preferBrand: spec.prefer_brand || "HARDTOOL", domain: "TURNING", preferCodes: ["CNGA 120408-HT"], preferHolderCat: "TURNING_EXTERNAL" });
           rationale = "Финишное твёрдое точение CBN (Ra ≤ 0.8 мкм).";
         } else if (isoG === "N") {
-          ins = pickBestInsertClient({ isoGroup: isoG, preferBrand: spec.prefer_brand || "HARDTOOL", domain: "TURNING", preferCodes: ["CCGT 09T304-AL", "DCMT 11T304-AL"], preferApp: "FINISHING" });
+          ins = pickBestInsertClient({ isoGroup: isoG, preferBrand: spec.prefer_brand || "HARDTOOL", domain: "TURNING", preferCodes: ["DCMT 11T304-AL", "CCGT 09T304-AL"], preferApp: "FINISHING", preferHolderCat: "TURNING_EXTERNAL" });
           rationale = "Зеркально полированная пластина RE 0.4 для чистой поверхности.";
         } else if (isoG === "M" || isoG === "S") {
-          ins = pickBestInsertClient({ isoGroup: isoG, preferBrand: spec.prefer_brand || "HARDTOOL", domain: "TURNING", preferCodes: ["VNMG 160404-AU", "CNMG 120404-CF"], preferApp: "FINISHING" });
+          ins = pickBestInsertClient({ isoGroup: isoG, preferBrand: spec.prefer_brand || "HARDTOOL", domain: "TURNING", preferCodes: ["VNMG 160404-AU", "CNMG 120404-CF"], preferApp: "FINISHING", preferHolderCat: "TURNING_EXTERNAL" });
           rationale = "Острый PVD-сплав с RE 0.4 для чистового прохода без наклёпа.";
         } else {
-          ins = pickBestInsertClient({ isoGroup: isoG, preferBrand: spec.prefer_brand || "HARDTOOL", domain: "TURNING", preferCodes: ["DNMG 150604-CF", "CNMG 120404-CF"], preferApp: "FINISHING" });
+          ins = pickBestInsertClient({ isoGroup: isoG, preferBrand: spec.prefer_brand || "HARDTOOL", domain: "TURNING", preferCodes: ["DNMG 150604-CF", "CNMG 120404-CF"], preferApp: "FINISHING", preferHolderCat: "TURNING_EXTERNAL" });
           rationale = `Чистовая пластина под Ra ${feat.ra_um || spec.ra_min_um || 1.6} мкм.`;
         }
       } else if (feat.kind === "INTERNAL_BORE") {
-        ins = pickBestInsertClient({ isoGroup: isoG, preferBrand: spec.prefer_brand || "HARDTOOL", domain: "TURNING", preferCodes: isoG === "N" ? ["CCGT 09T304-AL", "DCMT 11T304-AL"] : ["CCMT 09T304-XM1"], preferHolderCat: "BORING_BAR" });
-        rationale = `Позитивная 7° пластина для внутреннего растачивания Ø${feat.diameter_mm || 30}.`;
+        if (isoG === "H") {
+          ins = pickBestInsertClient({ isoGroup: isoG, preferBrand: spec.prefer_brand || "HARDTOOL", domain: "TURNING", preferCodes: ["CNGA 120408-HT"], preferHolderCat: "BORING_BAR" });
+          rationale = `Закалённая сталь (${spec.hardness_hrc || 52} HRC): CBN-пластина CNGA для внутреннего растачивания Ø${feat.diameter_mm || 30} насухо.`;
+        } else {
+          ins = pickBestInsertClient({ isoGroup: isoG, preferBrand: spec.prefer_brand || "HARDTOOL", domain: "TURNING", preferCodes: isoG === "N" ? ["CCGT 09T304-AL", "DCMT 11T304-AL"] : ["CCMT 09T304-XM1"], preferHolderCat: "BORING_BAR" });
+          rationale = `Позитивная 7° пластина для внутреннего растачивания Ø${feat.diameter_mm || 30}.`;
+        }
       } else if (feat.kind === "GROOVE_PARTING") {
         ins = pickBestInsertClient({ isoGroup: isoG, preferBrand: spec.prefer_brand || "HARDTOOL", domain: "GROOVING_THREADING", preferCodes: ["MGMN 300-M", "CD200-300M"] });
         rationale = `Отрезка и канавки шириной ${feat.width_mm || 3} мм (2 кромки).`;
       } else if (feat.kind === "THREAD_EXTERNAL") {
-        ins = pickBestInsertClient({ isoGroup: isoG, preferBrand: spec.prefer_brand || "HARDTOOL", domain: "GROOVING_THREADING", preferCodes: ["16ER AG60-HT"] });
-        rationale = `Наружная токарная резьба ${feat.thread_code || "60°"} (универсальная AG60, 3 вершины).`;
+        const thrPool = FALLBACK_DB.inserts.filter((i) => {
+          const u = (i.iso_code || "").toUpperCase();
+          return u.includes("16ER") || u.includes("16IR") || u.includes("AG60") || u.includes("AG55");
+        });
+        ins = pickBestInsertClient({ isoGroup: isoG, preferBrand: spec.prefer_brand || "HARDTOOL", domain: "GROOVING_THREADING", preferCodes: ["16ER AG60-HT"], poolOverride: thrPool.length ? thrPool : null });
+        const tCodeExt = (feat.thread_code || "").toUpperCase();
+        rationale = tCodeExt.startsWith("G")
+          ? `Наружная токарная резьба ${feat.thread_code} (трубная резьба BSPP 55° — резьбовая пластина).`
+          : `Наружная токарная резьба ${feat.thread_code || "60°"} (профиль 60°, 3 вершины).`;
       } else if (feat.kind === "THREAD_INTERNAL") {
         const tCode = (feat.thread_code || "M12").toUpperCase();
+        const isPipeThread = tCode.includes("NPT") || /^G\s*\d/.test(tCode);
         const method = (isoG === "S" || isoG === "H" || (feat.diameter_mm || 12) >= 16)
           ? "THREAD_MILL"
-          : (isoG === "N" && !tCode.includes("NPT") ? "FORM_TAP" : "CUT_TAP");
+          : ((isoG === "N" && !isPipeThread) ? "FORM_TAP" : "CUT_TAP");
         const tSpec = threadMap[tCode];
         if (tSpec) {
           const preD = method === "FORM_TAP" ? (tSpec.form_drill_mm || tSpec.cut_drill_mm) : tSpec.cut_drill_mm;
@@ -831,7 +960,10 @@
           preDrillNote = `Предварит. сверло под ${tCode}: Ø${preD.toFixed(2)} мм (глуб. ≥ ${minDep} мм)`;
         }
         const pref = method === "THREAD_MILL" ? ["TM-M16-HT"] : (method === "FORM_TAP" ? ["FORM-M8-HT"] : ["TAP-M12-BL-HT"]);
-        ins = pickBestInsertClient({ isoGroup: isoG, preferBrand: spec.prefer_brand || "HARDTOOL", domain: "DRILLING", axialSubtype: "TAP_THREAD_MILL", preferCodes: pref, targetDiam: feat.diameter_mm });
+        const tapPool = (isPipeThread || method !== "FORM_TAP")
+          ? FALLBACK_DB.inserts.filter((i) => !(i.iso_code || "").toUpperCase().startsWith("FORM-"))
+          : FALLBACK_DB.inserts;
+        ins = pickBestInsertClient({ isoGroup: isoG, preferBrand: spec.prefer_brand || "HARDTOOL", domain: "DRILLING", axialSubtype: "TAP_THREAD_MILL", preferCodes: pref, targetDiam: feat.diameter_mm, poolOverride: tapPool.length ? tapPool : null });
         rationale = method === "THREAD_MILL"
           ? `ЦТ резьбофреза для ${tCode} (без риска поломки метчика в ${spec.material_subgroup}).`
           : (method === "FORM_TAP" ? `Бесстружечный раскатник ${tCode} (высокая прочность резьбы).` : `Машинный метчик ${tCode} (${feat.hole_type === "BLIND" ? "глухие" : "сквозные"} отв.).`);
@@ -864,14 +996,33 @@
         ins = pickBestInsertClient({ isoGroup: isoG, preferBrand: spec.prefer_brand || "HARDTOOL", domain: "DRILLING", axialSubtype: sub, targetDiam: dH, targetLd: ld });
         if (ld > 5) preDrillNote = `Глубокое сверление ${ld}xD: нужен пилот 2xD и СОЖ ≥ 35 бар`;
       } else if (feat.kind === "FACE_MILL") {
-        ins = pickBestInsertClient({ isoGroup: isoG, preferBrand: spec.prefer_brand || "HARDTOOL", domain: "MILLING", preferCodes: isoG === "N" ? ["SEHT 1204AFFN", "APMT 1604PDER-AL"] : ["ONMU 0605ANSN", "SEKT 1204AFEN-11"] });
-        rationale = isoG === "N" ? "Полированная фрезерная пластина для плоскостей по цветмету." : "Торцевая фреза 45° SEKT (4 кр.) — мягкий вход и высокая подача.";
+        if (isoG === "N") {
+          ins = pickBestInsertClient({
+            isoGroup: isoG,
+            preferBrand: spec.prefer_brand || "HARDTOOL",
+            domain: "MILLING",
+            preferCodes: hasShoulderPocketInSpec ? ["APMT 1604PDER-AL", "SEHT 1204AFFN"] : ["SEHT 1204AFFN", "APMT 1604PDER-AL"],
+            preferHolderCat: hasShoulderPocketInSpec ? "SHOULDER_MILL" : undefined,
+          });
+          rationale = hasShoulderPocketInSpec
+            ? "Полированная фрезерная пластина 90° для плоскостей и уступов по алюминию (единая фреза)."
+            : "Полированная фрезерная пластина для плоскостей по цветмету.";
+        } else {
+          ins = pickBestInsertClient({ isoGroup: isoG, preferBrand: spec.prefer_brand || "HARDTOOL", domain: "MILLING", preferCodes: ["ONMU 0605ANSN", "SEKT 1204AFEN-11"] });
+          rationale = "Торцевая фреза 45° SEKT / ONMU — мягкий вход и высокая подача.";
+        }
       } else if (feat.kind === "COPY_3D") {
         ins = pickBestInsertClient({ isoGroup: isoG, preferBrand: spec.prefer_brand || "HARDTOOL", domain: "MILLING", preferCodes: ["RDMT 1204MO-ST14", "P3204-D16"] });
         rationale = "Круглая пластина RDMT (6 кр.) для 3D-поверхностей и сложных сплавов.";
       } else {
-        ins = pickBestInsertClient({ isoGroup: isoG, preferBrand: spec.prefer_brand || "HARDTOOL", domain: "MILLING", preferCodes: isoG === "N" ? ["SEHT 1204AFFN", "APMT 1604PDER-AL"] : ["APMT 1604PDER-M2", "WNMU 060610-SN", "LNHX 11T408AFN"] });
-        rationale = "Уступное и контурное фрезерование 90° (APKT с зачистной фаской Wiper).";
+        ins = pickBestInsertClient({
+          isoGroup: isoG,
+          preferBrand: spec.prefer_brand || "HARDTOOL",
+          domain: "MILLING",
+          preferCodes: isoG === "N" ? ["APMT 1604PDER-AL", "SEHT 1204AFFN"] : ["APMT 1604PDER-M2", "LNHX 11T408AFN", "WNMU 060610-SN"],
+          preferHolderCat: "SHOULDER_MILL",
+        });
+        rationale = "Уступное и контурное фрезерование 90° (APMT / LNHX / WNMU с зачистной кромкой).";
       }
 
       const st = getStockMatchClient(ins.iso_code, ins.grade_code);
@@ -880,7 +1031,8 @@
       const packQty = getPackQty(ins);
       const isSolid = ["SOLID_CARBIDE", "TAP_THREAD_MILL", "REAMER_FINE_BORE"].includes(ins.axial_subtype);
       const recQty = calcBatchQtyClient(packQty, ins.cutting_edges_count, spec.batch_qty, feat.count, ins.operation_domain, isSolid);
-      const h0 = (ins.holders && ins.holders[0]) || null;
+      const boreRefD = feat.kind === "INTERNAL_BORE" ? feat.diameter_mm : ((spec.features || []).find((f) => f.kind === "INTERNAL_BORE" && f.diameter_mm)?.diameter_mm ?? null);
+      const h0 = pickBestHolderClient(ins, feat.kind, boreRefD, hasBoreInSpec);
       const hPrice = h0 ? (HOLDER_UPSELL_PRICES[h0.category] || 5500) : null;
 
       const dims = [];
@@ -2003,6 +2155,11 @@
         <div style="font-size:12.5px;color:var(--text-soft);">Обычно занимает 5–20 секунд на бесплатных моделях OpenRouter. Предпросмотр чертежа уже открыт слева.</div>
       </div>`;
     } else if (kitEl) {
+      const escHtml = (val) => String(val ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
       kitEl.innerHTML = plan.kit_lines.map((ln) => {
         const stockTag = ln.stock_qty > 0
           ? `<span class="stock-badge">🟢 Склад: ${ln.stock_qty} шт</span>`
@@ -2010,6 +2167,21 @@
         const sharedTag = ln.shared_with_step
           ? `<span class="tag primary">Общий с Оп.${ln.shared_with_step} · 0 ₽</span>`
           : `<span class="price-edge-pill">${ln.recommended_qty} шт × ${ln.unit_price_rub.toLocaleString("ru-RU")} ₽ = ${Math.round(ln.line_total_rub).toLocaleString("ru-RU")} ₽</span>`;
+        const c73Price = ln.cnc73_price_rub != null ? `${Number(ln.cnc73_price_rub).toLocaleString("ru-RU")} ₽` : "по запросу";
+        const c73Stock = (ln.cnc73_stock_qty || 0) > 0 ? `🟢 ${ln.cnc73_stock_qty} шт` : "🟡 под заказ";
+        const c73Label = escHtml(ln.cnc73_name || ln.cnc73_sku || "Позиция cnc73.ru");
+        const c73Link = ln.cnc73_url
+          ? `<a href="${escHtml(ln.cnc73_url)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent);font-weight:700;text-decoration:underline;">${c73Label}</a>`
+          : `<span style="color:var(--text);font-weight:700;">${c73Label}</span>`;
+        const c73Html = (ln.cnc73_url || ln.cnc73_sku)
+          ? `<div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:6px;padding:5px 8px;border-radius:7px;background:rgba(56,189,248,0.08);border:1px solid rgba(56,189,248,0.28);font-size:11.5px;">
+              <span class="tag primary" style="font-size:10.5px;">🌐 cnc73.ru</span>
+              ${c73Link}
+              ${ln.cnc73_sku ? `<span style="font-family:var(--mono);color:var(--muted);">арт. ${escHtml(ln.cnc73_sku)}</span>` : ""}
+              <span style="font-weight:700;color:var(--text);">${c73Price}</span>
+              <span style="color:var(--muted);">· ${c73Stock}</span>
+            </div>`
+          : "";
 
         return `
           <article class="drw-kit-card">
@@ -2037,6 +2209,7 @@
                   ${sharedTag}
                 </div>
                 <div style="font-size:12px;color:var(--text-soft);margin-top:4px;">${ln.rationale}</div>
+                ${c73Html}
                 ${ln.pre_drill_note ? `<div class="drw-predrill-pill">🔩 ${ln.pre_drill_note}</div>` : ""}
                 ${ln.holder_code ? `<div style="font-size:11.5px;color:var(--muted);margin-top:4px;">Совместимый корпус: <b style="font-family:var(--mono);color:var(--text);">${ln.holder_code}</b> (${(ln.holder_price_rub || 5500).toLocaleString("ru-RU")} ₽)</div>` : ""}
               </div>

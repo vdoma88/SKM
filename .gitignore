@@ -1,0 +1,20 @@
+# Python virtual environments
+.venv/
+venv/
+
+# Python bytecode & caches
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+
+# Local SQLite catalog databases (regenerated via scripts/sync_cnc73.py)
+data/*.sqlite
+data/*.sqlite3
+data/*.sqlite-wal
+data/*.sqlite-shm
+
+# Environment & OS files
+.env
+.DS_Store
+Thumbs.db

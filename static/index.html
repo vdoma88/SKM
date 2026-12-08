@@ -42,6 +42,9 @@
     <button class="nav-tab active" data-tab="sales" onclick="switchTab('sales')">
       🛒 Подбор и заказ <span id="salesCountBadge" class="tab-badge">63</span>
     </button>
+    <button class="nav-tab" data-tab="cnc73" onclick="switchTab('cnc73')">
+      🌐 Каталог cnc73.ru <span id="cnc73CountBadge" class="tab-badge">0</span>
+    </button>
     <button class="nav-tab" data-tab="drawing" onclick="switchTab('drawing')">
       📐 Чертёж / 3D <span class="tab-badge">STEP/DXF</span>
     </button>
@@ -229,6 +232,58 @@
         </section>
       </aside>
     </div>
+  </section>
+
+  <!-- CNC73.RU FULL CATALOG & LIVE SYNC TAB -->
+  <section id="tab-cnc73" class="tab-panel">
+    <section class="card sales-hero">
+      <div class="card-head" style="margin-bottom:10px;flex-wrap:wrap;gap:10px;">
+        <div>
+          <div class="card-title" style="color:var(--accent);">🌐 Полный каталог cnc73.ru — ООО «ТехноИнструмент»</div>
+          <div class="card-subtitle" id="cnc73SummaryStat">Загрузка каталога cnc73.ru...</div>
+        </div>
+        <div class="cnc73-sync-controls">
+          <select id="cnc73SyncCatSelect" style="width:auto;min-width:210px;" title="Объём синхронизации">
+            <option value="ALL">Все 17 категорий</option>
+          </select>
+          <button id="btnCnc73Sync" class="icon-btn primary" onclick="triggerCnc73Sync()">🔄 Обновить с cnc73.ru</button>
+        </div>
+      </div>
+
+      <div id="cnc73SyncStatus" class="cnc73-sync-bar" style="display:none;"></div>
+
+      <div class="sales-search-row">
+        <input id="cnc73SearchInput" class="sales-search-input" type="text"
+          placeholder="🔍 Поиск по всем товарам cnc73.ru (название, артикул, ISO-код, станок, марка)..."
+          oninput="onCnc73SearchInput()" onkeydown="if(event.key==='Enter') loadCnc73Products(1)" />
+        <button class="v-btn" onclick="resetCnc73Filters()">✕ Сбросить</button>
+      </div>
+
+      <div id="cnc73CategoryPills" class="cnc73-cat-pills"></div>
+
+      <div class="sales-controls-bar">
+        <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
+          <label class="switch-row" style="padding:6px 10px;">
+            <span>🟢 Только в наличии</span>
+            <input type="checkbox" id="cnc73OnlyInStock" onchange="loadCnc73Products(1)" />
+          </label>
+          <span id="cnc73PageInfo" style="font-size:12px;color:var(--muted);"></span>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span style="font-size:12px;color:var(--muted);">Сортировка:</span>
+          <select id="cnc73SortSelect" style="width:auto;min-width:190px;" onchange="loadCnc73Products(1)">
+            <option value="relevance">По релевантности и наличию</option>
+            <option value="price_asc">Сначала дешевле (₽)</option>
+            <option value="price_desc">Сначала дороже (₽)</option>
+            <option value="stock_desc">Макс. остаток на складе</option>
+            <option value="name_asc">По алфавиту (А–Я)</option>
+          </select>
+        </div>
+      </div>
+    </section>
+
+    <div id="cnc73CatalogGrid" class="cnc73-grid"></div>
+    <div id="cnc73Pagination" class="cnc73-pagination"></div>
   </section>
 
   <!-- DRAWING-TO-TOOLING SCREEN (v2.2): UPLOAD BLUEPRINT -> AUTOMATIC TOOLING KIT & ORDER -->
@@ -1018,6 +1073,17 @@
         <button type="submit" class="icon-btn primary">Сохранить станок</button>
       </div>
     </form>
+  </div>
+</div>
+
+<!-- cnc73.ru Product Detail Modal -->
+<div id="cnc73DetailModal" class="modal-backdrop" onclick="if(event.target===this) closeCnc73DetailModal()">
+  <div class="modal-card" style="max-width:680px;">
+    <div class="card-head">
+      <div class="card-title" id="cnc73ModalTitle">Характеристики товара</div>
+      <button class="v-btn" onclick="closeCnc73DetailModal()">✕</button>
+    </div>
+    <div id="cnc73ModalBody"></div>
   </div>
 </div>
 
